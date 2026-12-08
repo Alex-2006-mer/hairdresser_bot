@@ -1,0 +1,159 @@
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+from fastapi.testclient import TestClient
+
+TEST_TIME = 1_800_000_000
+TEST_TOKEN = "123456:test-only"
+ADMIN = 99
+DAY = "2030-01-02"
+with patch.dict(os.environ, {
+    "TOKEN": TEST_TOKEN,
+    "ADMINS": str(ADMIN),
+    "PYTHON_DOTENV_DISABLED": "1",
+    "SALON_TIMEZONE": "Europe/Chisinau",
+    "DATE_PICK_DAYS_AHEAD": "7",
+    "MAX_ACTIVE_BOOKINGS": "2",
+    "BOOKING_WRITES_PER_MINUTE": "10",
+    "BOOKING_CUTOFF_HOURS": "1",
+    "REMINDER_HOURS_BEFORE": "24",
+}):
+    import api
+    import background
+    from database import database__init__ as database
+from deploy.backup_database import backup_database
+
+
+def auth(user_id, offset=0):
+    values = {"auth_date": str(TEST_TIME + offset), "user": json.dumps({"id": user_id})}
+    data = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    key = hmac.digest(b"WebAppData", TEST_TOKEN.encode(), hashlib.sha256)
+    values["hash"] = hmac.digest(key, data.encode(), hashlib.sha256).hex()
+    return {"X-Telegram-Init-Data": urlencode(values)}
+
+
+class BookingTests(TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.db_path = folder / "bookings.sqlite3"
+        self.enterContext(patch.object(database, "DB_PATH", self.db_path))
+        self.enterContext(patch.object(api, "now", return_value=datetime(2030, 1, 1, 8)))
+        self.clock = SimpleNamespace(time=lambda: TEST_TIME)
+        self.enterContext(patch.object(api, "time", self.clock))
+        self.send = self.enterContext(patch("bot_in.bot.send_message"))
+        self.client = self.enterContext(TestClient(api.app))
+
+    def post(self, path, user_id=10, **body):
+        return self.client.post(path, headers=auth(user_id), json={"user_id": user_id, **body})
+
+    def book(self, user_id=10, time_value="12:00", day=DAY):
+        return self.post("/api/book", user_id, date=day, time=time_value)
+
+    def test_authorization(self):
+        path = "/api/admin/clients?user_id=99"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertEqual(self.client.get(path, headers=auth(ADMIN, -86401)).status_code, 401)
+        self.assertEqual(self.client.get(path, headers=auth(10)).status_code, 403)
+        self.assertEqual(self.client.get(path, headers=auth(ADMIN)).status_code, 200)
+        self.assertEqual(self.client.get("/api/my_bookings?user_id=11", headers=auth(10)).status_code, 403)
+
+    def test_concurrent_booking(self):
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(self.book, (10, 11)))
+        self.assertEqual(sorted(result.json()["ok"] for result in results), [False, True])
+
+    def test_cancel_only_own_active_booking(self):
+        self.assertTrue(self.book().json()["ok"])
+        self.assertEqual(self.post("/api/cancel", 11, booking_id=1).status_code, 409)
+        self.assertTrue(self.post("/api/cancel", booking_id=1).json()["ok"])
+        self.assertTrue(self.book().json()["ok"])
+        with database.db_connection() as db:
+            db.execute("UPDATE bookings SET status = 'done' WHERE id = 2")
+        self.assertEqual(self.post("/api/cancel", booking_id=2).status_code, 409)
+        with database.db_connection() as db:
+            self.assertEqual(db.execute("SELECT status FROM bookings WHERE id = 2").fetchone()[0], "done")
+
+    def test_dayoff_validation_and_conflict(self):
+        path = "/api/admin/dayoff/add"
+        self.assertEqual(self.post(path, ADMIN, date="2030-02-30").status_code, 422)
+        self.assertTrue(self.book().json()["ok"])
+        self.assertEqual(self.post(path, ADMIN, date=DAY).status_code, 409)
+        day_off = "2030-01-03"
+        self.assertTrue(self.post(path, ADMIN, date=day_off).json()["ok"])
+        self.assertEqual(self.book(day=day_off).status_code, 422)
+        self.assertTrue(self.post("/api/admin/dayoff/remove", ADMIN, date=day_off).json()["ok"])
+        self.assertTrue(self.book(day=day_off).json()["ok"])
+
+    def test_concurrent_dayoff_and_booking(self):
+        with ThreadPoolExecutor(2) as pool:
+            booking = pool.submit(self.book)
+            dayoff = pool.submit(self.post, "/api/admin/dayoff/add", ADMIN, date=DAY)
+        self.assertIn((booking.result().status_code, dayoff.result().status_code), {(200, 409), (422, 200)})
+
+    def test_booking_horizon_and_active_limit(self):
+        self.assertEqual(self.book(day="2030-01-08").status_code, 422)
+        self.assertTrue(self.book(day="2030-01-07").json()["ok"])
+        self.assertTrue(self.book().json()["ok"])
+        self.assertEqual(self.book(time_value="12:30").status_code, 409)
+        self.assertTrue(self.post("/api/cancel", booking_id=1).json()["ok"])
+        self.assertTrue(self.book(time_value="12:30").json()["ok"])
+
+    def test_active_limit_under_concurrent_requests(self):
+        self.assertTrue(self.book().json()["ok"])
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda slot: self.book(time_value=slot), ("12:30", "13:00")))
+        self.assertEqual(sorted(result.status_code for result in results), [200, 409])
+
+    def test_write_rate_limit(self):
+        for _ in range(10):
+            self.assertEqual(self.book(day="2030-02-01").status_code, 422)
+        rejected = self.post("/api/cancel", booking_id=1)
+        self.assertEqual(rejected.status_code, 429)
+        self.assertGreater(int(rejected.headers["Retry-After"]), 0)
+        self.assertTrue(self.book(11).json()["ok"])
+        self.clock.time = lambda: TEST_TIME + 60
+        self.assertTrue(self.book(time_value="12:30").json()["ok"])
+
+    def test_notification_failure_is_logged_without_exception_details(self):
+        self.send.side_effect = ConnectionError("private detail")
+        with self.assertLogs(api.logger, level="WARNING") as logs:
+            self.assertTrue(self.book().json()["ok"])
+        self.assertEqual(len(logs.output), 2)
+        self.assertNotIn("private detail", "\n".join(logs.output))
+
+    def test_reminder_retry(self):
+        self.assertTrue(self.book().json()["ok"])
+        self.send.reset_mock()
+        self.send.side_effect = [ConnectionError(), None]
+        now = datetime(2030, 1, 2, 9)
+        with self.assertLogs(background.logger, level="WARNING"):
+            background.process_bookings(now)
+        with database.db_connection() as db:
+            self.assertEqual(db.execute("SELECT reminder_sent FROM bookings").fetchone()[0], 0)
+        background.process_bookings(now)
+        background.process_bookings(now)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_backup_and_restore(self):
+        self.assertTrue(self.book().json()["ok"])
+        snapshot = self.db_path.with_name("backup.sqlite3")
+        restored = self.db_path.with_name("restored.sqlite3")
+        backup_database(self.db_path, snapshot)
+        backup_database(snapshot, restored)
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT booking_date FROM bookings").fetchone()[0], DAY)
+        with self.assertRaises(FileExistsError):
+            backup_database(self.db_path, snapshot)

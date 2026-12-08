@@ -1,0 +1,23 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Check Mini App JavaScript
+        run: |
+          python -c 'from pathlib import Path; print(Path("webapp/index.html").read_text(encoding="utf-8").split("<script>")[-1].split("</script>")[0])' > "$RUNNER_TEMP/mini-app.js"
+          node --check "$RUNNER_TEMP/mini-app.js"

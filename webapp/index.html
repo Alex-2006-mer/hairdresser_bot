@@ -61,7 +61,7 @@
     .modal { background: var(--bg); border-radius: 20px 20px 0 0; padding: 20px 16px 32px; width: 100%; max-width: 480px; max-height: 80vh; overflow-y: auto; }
     .modal-title { font-size: 17px; font-weight: 700; margin-bottom: 16px; }
     .dayoff-chip { display: inline-flex; align-items: center; gap: 8px; background: #fde8e8; color: var(--red); border-radius: 8px; padding: 6px 12px; font-size: 13px; margin: 4px; }
-    .dayoff-chip .x { cursor: pointer; font-weight: 700; }
+    .dayoff-chip .x { border: 0; background: transparent; color: inherit; cursor: pointer; font-weight: 700; }
     .client-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
     .client-row:last-child { border-bottom: none; }
     .avatar { width: 36px; height: 36px; border-radius: 50%; background: #e8f4fd; color: var(--blue); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }
@@ -202,17 +202,34 @@ let quickDate = null, quickTime = null, quickBusy = false;
 async function apiFetch(path, options = {}) {
   const headers = new Headers(options.headers || {});
   headers.set("X-Telegram-Init-Data", tg.initData || "");
-  return fetch(`${API}${path}`, {...options, headers});
+  const response = await fetch(`${API}${path}`, {...options, headers});
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    if (response.status === 401) throw new Error("Откройте Mini App заново из Telegram.");
+    if (response.status < 500 && typeof data?.detail === "string") throw new Error(data.detail);
+    throw new Error("Не удалось выполнить запрос.");
+  }
+  return response;
 }
 
 let salonDateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Chisinau", year: "numeric", month: "2-digit", day: "2-digit" });
+let bookingDays = 7;
+
+async function submitChange(path, body) {
+  const response = await apiFetch(path, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error || "Не удалось сохранить изменения.");
+}
 
 async function init() {
   try {
     const res = await apiFetch("/api/salon");
     if (res.ok) {
-      const { timezone } = await res.json();
+      const { timezone, booking_days } = await res.json();
       salonDateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+      if (Number.isInteger(booking_days) && booking_days > 0) bookingDays = booking_days;
     }
   } catch (e) { console.warn("Could not load salon time zone", e); }
   if (!userId) { buildBookDates(); return; }
@@ -306,7 +323,7 @@ function buildDateScroll(containerId, days, onSelect) {
 }
 
 function buildBookDates() {
-  buildDateScroll("bookDateScroll", 7, (iso) => {
+  buildDateScroll("bookDateScroll", bookingDays, (iso) => {
     selectedBookDate = iso;
     selectedBookTime = null;
     document.getElementById("btnBook").classList.add("hidden");
@@ -335,7 +352,7 @@ async function loadBookSlots(dateStr) {
       };
       grid.appendChild(el);
     });
-  } catch(e) { grid.innerHTML = '<div class="loader">Ошибка</div>'; }
+  } catch(e) { grid.textContent = e.message; }
 }
 
 async function confirmBooking() {
@@ -352,7 +369,7 @@ async function confirmBooking() {
       selectedBookTime = null;
       loadBookSlots(selectedBookDate);
     } else { tg.showAlert("❌ " + (data.error || "Ошибка")); }
-  } catch(e) { tg.showAlert("❌ Ошибка соединения"); }
+  } catch(e) { tg.showAlert("❌ " + e.message); }
 }
 
 async function loadMyBookings() {
@@ -369,14 +386,16 @@ async function loadMyBookings() {
       card.innerHTML = `<div class="card-row"><div><div class="card-title">📅 ${b.date}</div><div class="card-sub">⏰ ${b.time}</div></div></div><div class="card-actions"><button class="btn-sm btn-sm-red" onclick="cancelMyBooking(${b.id})">Отменить</button></div>`;
       container.appendChild(card);
     });
-  } catch(e) { container.innerHTML = '<div class="loader">Ошибка</div>'; }
+  } catch(e) { container.textContent = e.message; }
 }
 
 async function cancelMyBooking(id) {
   tg.showConfirm("Отменить запись?", async (ok) => {
     if (!ok) return;
-    await apiFetch(`/api/cancel`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ booking_id: id, user_id: userId }) });
-    loadMyBookings();
+    try {
+      await submitChange("/api/cancel", { booking_id: id, user_id: userId });
+      await loadMyBookings();
+    } catch (e) { tg.showAlert(e.message); }
   });
 }
 
@@ -421,7 +440,7 @@ async function loadAdminBookings(dateStr) {
     adminData = data;
     renderAdminSchedule();
   } catch(e) {
-    if (seq === adminLoadSeq) container.innerHTML = '<div class="loader">Ошибка</div>';
+    if (seq === adminLoadSeq) container.textContent = e.message;
   }
 }
 
@@ -499,7 +518,7 @@ async function submitQuickAdd() {
     if (data.ok) tg.showAlert("✅ Клиент записан!");
     else tg.showAlert("❌ " + (data.error || (typeof data.detail === "string" ? data.detail : "Ошибка")));
   } catch(e) {
-    tg.showAlert("❌ Ошибка соединения");
+    tg.showAlert("❌ " + e.message);
   } finally {
     quickBusy = false;
     btn.disabled = false;
@@ -509,8 +528,10 @@ async function submitQuickAdd() {
 async function adminDeleteBooking(id) {
   tg.showConfirm("Удалить запись?", async (ok) => {
     if (!ok) return;
-    await apiFetch(`/api/admin/delete_booking`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ booking_id: id, user_id: userId }) });
-    loadAdminBookings(adminSelectedDate);
+    try {
+      await submitChange("/api/admin/delete_booking", { booking_id: id, user_id: userId });
+      await loadAdminBookings(adminSelectedDate);
+    } catch (e) { tg.showAlert(e.message); }
   });
 }
 
@@ -529,7 +550,7 @@ async function loadClients() {
       row.innerHTML = `<div class="avatar">${esc(initials)}</div><div><div class="client-name">${esc(c.name || "—")}</div><div class="client-sub">${c.username ? "@"+esc(c.username) : "Офлайн"}</div></div>`;
       container.appendChild(row);
     });
-  } catch(e) { container.innerHTML = '<div class="loader">Ошибка</div>'; }
+  } catch(e) { container.textContent = e.message; }
 }
 
 async function loadDayoffs() {
@@ -542,23 +563,33 @@ async function loadDayoffs() {
     data.dayoffs.forEach(d => {
       const chip = document.createElement("div");
       chip.className = "dayoff-chip";
-      chip.innerHTML = `${d} <span class="x" onclick="removeDayoff('${d}')">✕</span>`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "x";
+      remove.textContent = "✕";
+      remove.setAttribute("aria-label", "Удалить выходной " + d);
+      remove.onclick = () => removeDayoff(d);
+      chip.append(d + " ", remove);
       container.appendChild(chip);
     });
-  } catch(e) {}
+  } catch(e) { document.getElementById("dayoffList").textContent = e.message; }
 }
 
 async function addDayoff() {
   const val = document.getElementById("dayoffInput").value.trim();
   if (!val) return;
-  await apiFetch(`/api/admin/dayoff/add`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ user_id: userId, date: val }) });
-  document.getElementById("dayoffInput").value = "";
-  loadDayoffs();
+  try {
+    await submitChange("/api/admin/dayoff/add", { user_id: userId, date: val });
+    document.getElementById("dayoffInput").value = "";
+    await loadDayoffs();
+  } catch (e) { tg.showAlert(e.message); }
 }
 
 async function removeDayoff(dateStr) {
-  await apiFetch(`/api/admin/dayoff/remove`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ user_id: userId, date: dateStr }) });
-  loadDayoffs();
+  try {
+    await submitChange("/api/admin/dayoff/remove", { user_id: userId, date: dateStr });
+    await loadDayoffs();
+  } catch (e) { tg.showAlert(e.message); }
 }
 
 function openAddClient() {
@@ -588,16 +619,21 @@ async function loadAddSlots(dateStr) {
       };
       grid.appendChild(el);
     });
-  } catch(e) {}
+  } catch(e) { grid.textContent = e.message; }
 }
 
 async function submitAddClient() {
   const name = document.getElementById("addName").value.trim();
   if (!name || !addSelectedDate || !addSelectedTime) { tg.showAlert("Заполните все поля!"); return; }
-  const res = await apiFetch(`/api/admin/add_client`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ user_id: userId, name, date: addSelectedDate, time: addSelectedTime }) });
-  const data = await res.json();
-  if (data.ok) { closeModal(); loadAdminBookings(adminSelectedDate); tg.showAlert("✅ Клиент записан!"); }
-  else { tg.showAlert("❌ " + (data.error || (typeof data.detail === "string" ? data.detail : "Ошибка"))); loadAddSlots(addSelectedDate); }
+  try {
+    await submitChange("/api/admin/add_client", { user_id: userId, name, date: addSelectedDate, time: addSelectedTime });
+    closeModal();
+    await loadAdminBookings(adminSelectedDate);
+    tg.showAlert("✅ Клиент записан!");
+  } catch (e) {
+    tg.showAlert("❌ " + e.message);
+    await loadAddSlots(addSelectedDate);
+  }
 }
 
 init();

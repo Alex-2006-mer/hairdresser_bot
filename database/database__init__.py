@@ -79,6 +79,14 @@ SCHEMA = (
             weekday INTEGER PRIMARY KEY -- 0=Monday ... 6=Sunday
         )
     """,
+    """
+        CREATE TABLE IF NOT EXISTS booking_write_limits (
+            minute INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            attempts INTEGER NOT NULL,
+            PRIMARY KEY (minute, user_id)
+        )
+    """,
 )
 
 

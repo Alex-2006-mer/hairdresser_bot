@@ -1,6 +1,7 @@
-pytelegrambotapi
-python-dotenv
-fastapi
-uvicorn[standard]
-tzdata
+pytelegrambotapi==4.38.0
+python-dotenv==1.2.4
+fastapi==0.165.2
+pydantic==2.14.4
+uvicorn[standard]==0.56.0
+tzdata==2026.6
 
