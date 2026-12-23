@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 
 def backup_database(source: Path, destination: Path):
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
         temporary_path = Path(temporary.name)
     try:
