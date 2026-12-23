@@ -140,6 +140,7 @@ celerybeat.pid
 !.env.example
 .envrc
 .venv
+.test-venv/
 .env/
 venv/
 .env/
@@ -212,5 +213,4 @@ __marimo__/
 *.sqlite3
 *.sqlite3-*
 *.log
-
 .test-venv/
