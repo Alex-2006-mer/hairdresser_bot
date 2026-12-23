@@ -40,7 +40,8 @@ def initialize_database():
         db.execute("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.execute(statement)
-        if "reminder_attempts" not in {row[1] for row in db.execute("PRAGMA table_info(bookings)")}:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(bookings)")}
+        if "reminder_attempts" not in columns:
             db.execute(
                 "ALTER TABLE bookings ADD COLUMN reminder_attempts INTEGER NOT NULL DEFAULT 0"
             )

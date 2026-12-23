@@ -9,25 +9,44 @@ from database.database__init__ import db_connection
 logger = logging.getLogger(__name__)
 
 
-def booking_key(value):
+def booking_key(value: datetime) -> tuple[str, str]:
     return value.date().isoformat(), value.strftime("%H:%M")
 
 
-def process_bookings(now):
-    due_until = now + timedelta(hours=REMINDER_HOURS_BEFORE)
+def process_bookings(current_time: datetime) -> None:
+    due_until = current_time + timedelta(hours=REMINDER_HOURS_BEFORE)
     with db_connection() as db:
         reminders = db.execute(
             """
-            SELECT id, client_id, booking_date, booking_time
+            SELECT id
             FROM bookings
             WHERE status = 'booked' AND reminder_sent = 0 AND client_id > 0 AND reminder_attempts < 3
               AND (booking_date, booking_time) > (?, ?)
               AND (booking_date, booking_time) <= (?, ?)
             """,
-            (*booking_key(now), *booking_key(due_until)),
+            (*booking_key(current_time), *booking_key(due_until)),
         ).fetchall()
 
-    for booking in reminders:
+    for reminder in reminders:
+        with db_connection() as db:
+            booking = db.execute(
+                """
+                SELECT id, client_id, booking_date, booking_time
+                FROM bookings
+                WHERE id = ? AND status = 'booked' AND reminder_sent = 0
+                  AND reminder_attempts < 3 AND client_id > 0
+                """,
+                (reminder["id"],),
+            ).fetchone()
+        if booking is None:
+            continue
+
+        booking_time = datetime.fromisoformat(
+            f"{booking['booking_date']}T{booking['booking_time']}"
+        )
+        if booking_time <= current_time:
+            continue
+
         try:
             bot.send_message(
                 booking["client_id"],
@@ -42,12 +61,24 @@ def process_bookings(now):
             )
             with db_connection() as db:
                 db.execute(
-                    "UPDATE bookings SET reminder_attempts = reminder_attempts + 1 WHERE id = ?",
+                    """
+                    UPDATE bookings SET reminder_attempts = reminder_attempts + 1
+                    WHERE id = ? AND status = 'booked' AND reminder_sent = 0
+                      AND reminder_attempts < 3
+                    """,
                     (booking["id"],),
                 )
             continue
+
         with db_connection() as db:
-            db.execute("UPDATE bookings SET reminder_sent = 1 WHERE id = ?", (booking["id"],))
+            db.execute(
+                """
+                UPDATE bookings SET reminder_sent = 1
+                WHERE id = ? AND status = 'booked' AND reminder_sent = 0
+                  AND reminder_attempts < 3
+                """,
+                (booking["id"],),
+            )
 
     with db_connection() as db:
         db.execute(
@@ -55,11 +86,11 @@ def process_bookings(now):
             UPDATE bookings SET status = 'done'
             WHERE status = 'booked' AND (booking_date, booking_time) < (?, ?)
             """,
-            booking_key(now - timedelta(hours=1)),
+            booking_key(current_time - timedelta(hours=1)),
         )
 
 
-def reminder_and_cleanup_loop():
+def reminder_and_cleanup_loop() -> None:
     while True:
         try:
             process_bookings(datetime.now(SALON_TIMEZONE))
