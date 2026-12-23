@@ -190,7 +190,7 @@ const MONTHS_RU = ["янв","фев","мар","апр","май","июн","июл
 
 let userId = tg.initDataUnsafe?.user?.id || 0;
 let isAdmin = false;
-let selectedBookDate = null, selectedBookTime = null;
+let selectedBookDate = null, selectedBookTime = null, bookingBusy = false;
 let adminSelectedDate = null;
 let addSelectedDate = null, addSelectedTime = null;
 let adminRefreshTimer = null;
@@ -360,20 +360,32 @@ async function loadBookSlots(dateStr) {
 }
 
 async function confirmBooking() {
-  if (!selectedBookDate || !selectedBookTime) return;
+  if (bookingBusy) return;
+  const bookingDate = selectedBookDate;
+  const bookingTime = selectedBookTime;
+  if (!bookingDate || !bookingTime) return;
+  const button = document.getElementById("btnBook");
+  bookingBusy = true;
+  button.disabled = true;
   try {
     const res = await apiFetch(`/api/book`, {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ user_id: userId, date: selectedBookDate, time: selectedBookTime })
+      body: JSON.stringify({ user_id: userId, date: bookingDate, time: bookingTime })
     });
     const data = await res.json();
     if (data.ok) {
-      tg.showAlert(`✅ Вы записаны на ${selectedBookDate} в ${selectedBookTime}!`);
-      document.getElementById("btnBook").classList.add("hidden");
-      selectedBookTime = null;
-      loadBookSlots(selectedBookDate);
+      tg.showAlert(`✅ Вы записаны на ${bookingDate} в ${bookingTime}!`);
+      if (selectedBookDate === bookingDate && selectedBookTime === bookingTime) {
+        button.classList.add("hidden");
+        selectedBookTime = null;
+        loadBookSlots(bookingDate);
+      }
     } else { tg.showAlert("❌ " + (data.error || "Ошибка")); }
-  } catch(e) { tg.showAlert("❌ " + e.message); }
+  } catch(e) { tg.showAlert("❌ " + (e.message || "Ошибка соединения")); }
+  finally {
+    bookingBusy = false;
+    button.disabled = false;
+  }
 }
 
 async function loadMyBookings() {
