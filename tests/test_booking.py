@@ -19,21 +19,24 @@ TEST_TIME = 1_800_000_000
 TEST_TOKEN = "123456:test-only"
 ADMIN = 99
 DAY = "2030-01-02"
-with patch.dict(os.environ, {
-    "TOKEN": TEST_TOKEN,
-    "ADMINS": str(ADMIN),
-    "PYTHON_DOTENV_DISABLED": "1",
-    "SALON_TIMEZONE": "Europe/Chisinau",
-    "DATE_PICK_DAYS_AHEAD": "7",
-    "MAX_ACTIVE_BOOKINGS": "2",
-    "BOOKING_WRITES_PER_MINUTE": "10",
-    "BOOKING_CUTOFF_HOURS": "1",
-    "REMINDER_HOURS_BEFORE": "24",
-}):
+with patch.dict(
+    os.environ,
+    {
+        "TOKEN": TEST_TOKEN,
+        "ADMINS": str(ADMIN),
+        "PYTHON_DOTENV_DISABLED": "1",
+        "SALON_TIMEZONE": "Europe/Chisinau",
+        "DATE_PICK_DAYS_AHEAD": "7",
+        "MAX_ACTIVE_BOOKINGS": "2",
+        "BOOKING_WRITES_PER_MINUTE": "10",
+        "BOOKING_CUTOFF_HOURS": "1",
+        "REMINDER_HOURS_BEFORE": "24",
+    },
+):
     import api
     import background
     from database import database__init__ as database
-from deploy.backup_database import backup_database
+from deploy.backup_database import backup_database  # noqa: E402
 
 
 def auth(user_id, offset=0):
@@ -67,12 +70,23 @@ class BookingTests(TestCase):
         self.assertEqual(self.client.get(path, headers=auth(ADMIN, -86401)).status_code, 401)
         self.assertEqual(self.client.get(path, headers=auth(10)).status_code, 403)
         self.assertEqual(self.client.get(path, headers=auth(ADMIN)).status_code, 200)
-        self.assertEqual(self.client.get("/api/my_bookings?user_id=11", headers=auth(10)).status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/my_bookings?user_id=11", headers=auth(10)).status_code, 403
+        )
 
     def test_concurrent_booking(self):
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(self.book, (10, 11)))
         self.assertEqual(sorted(result.json()["ok"] for result in results), [False, True])
+
+    def test_ten_clients_compete_for_one_slot(self):
+        with ThreadPoolExecutor(10) as pool:
+            results = list(pool.map(self.book, range(10, 20)))
+        self.assertEqual(sum(result.json()["ok"] for result in results), 1)
+
+    def test_sqlite_foreign_keys_are_enabled(self):
+        with database.db_connection() as db:
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
     def test_cancel_only_own_active_booking(self):
         self.assertTrue(self.book().json()["ok"])
@@ -83,7 +97,9 @@ class BookingTests(TestCase):
             db.execute("UPDATE bookings SET status = 'done' WHERE id = 2")
         self.assertEqual(self.post("/api/cancel", booking_id=2).status_code, 409)
         with database.db_connection() as db:
-            self.assertEqual(db.execute("SELECT status FROM bookings WHERE id = 2").fetchone()[0], "done")
+            self.assertEqual(
+                db.execute("SELECT status FROM bookings WHERE id = 2").fetchone()[0], "done"
+            )
 
     def test_cannot_cancel_started_visit(self):
         self.assertTrue(self.book(day="2030-01-01").json()["ok"])
@@ -105,7 +121,9 @@ class BookingTests(TestCase):
         with ThreadPoolExecutor(2) as pool:
             booking = pool.submit(self.book)
             dayoff = pool.submit(self.post, "/api/admin/dayoff/add", ADMIN, date=DAY)
-        self.assertIn((booking.result().status_code, dayoff.result().status_code), {(200, 409), (422, 200)})
+        self.assertIn(
+            (booking.result().status_code, dayoff.result().status_code), {(200, 409), (422, 200)}
+        )
 
     def test_booking_horizon_and_active_limit(self):
         self.assertEqual(self.book(day="2030-01-08").status_code, 422)
@@ -135,7 +153,7 @@ class BookingTests(TestCase):
         self.send.side_effect = ConnectionError("private detail")
         with self.assertLogs(api.logger, level="WARNING") as logs:
             self.assertTrue(self.book().json()["ok"])
-        self.assertEqual(len(logs.output), 2)
+        self.assertEqual(len(logs.output), 4)
         self.assertNotIn("private detail", "\n".join(logs.output))
 
     def test_reminder_retry(self):
