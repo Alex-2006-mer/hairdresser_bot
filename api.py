@@ -278,6 +278,11 @@ def cancel(req: CancelRequest, request: Request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     count_booking_attempt(req.user_id)
     with db_connection() as db:
+        row = db.execute("SELECT booking_date, booking_time, status FROM bookings WHERE id=? AND client_id=?", (req.booking_id, req.user_id)).fetchone()
+        if not row or row[2] != "booked":
+            raise HTTPException(status_code=409, detail="Активная запись не найдена")
+        if (row[0], row[1]) <= (now().date().isoformat(), now().strftime("%H:%M")):
+            raise HTTPException(status_code=409, detail="Нельзя отменить уже начавшееся посещение")
         result = db.execute(
             "UPDATE bookings SET status='canceled' WHERE id=? AND client_id=? AND status='booked'",
             (req.booking_id, req.user_id),
@@ -326,10 +331,12 @@ def admin_delete_booking(req: DeleteBookingRequest, request: Request):
     if req.user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
-        row = db.execute("SELECT client_id, booking_date, booking_time FROM bookings WHERE id=?", (req.booking_id,)).fetchone()
+        row = db.execute("SELECT client_id, booking_date, booking_time, status FROM bookings WHERE id=?", (req.booking_id,)).fetchone()
         if not row:
             return {"ok": False, "error": "Запись не найдена"}
-        db.execute("DELETE FROM bookings WHERE id=?", (req.booking_id,))
+        if row[3] != "booked":
+            return {"ok": False, "error": "Запись уже завершена или отменена"}
+        db.execute("UPDATE bookings SET status='canceled' WHERE id=?", (req.booking_id,))
     if row[0] > 0:
         send_notification(row[0], f"❌ Ваша запись на {row[1]} в {row[2]} была отменена администратором.", "admin_cancellation")
     return {"ok": True}
@@ -395,8 +402,9 @@ def add_dayoff(req: DayoffRequest, request: Request):
     day = parse_date(req.date).isoformat()
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        if booked_times(db, day):
-            raise HTTPException(status_code=409, detail="На этот день есть активные записи")
+        active_count = db.execute("SELECT COUNT(*) FROM bookings WHERE booking_date=? AND status='booked'", (day,)).fetchone()[0]
+        if active_count:
+            raise HTTPException(status_code=409, detail=f"На этот день есть активные записи: {active_count}")
         db.execute("INSERT OR IGNORE INTO day_offs(date) VALUES(?)", (day,))
     return {"ok": True}
 

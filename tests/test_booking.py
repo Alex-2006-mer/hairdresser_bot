@@ -85,6 +85,11 @@ class BookingTests(TestCase):
         with database.db_connection() as db:
             self.assertEqual(db.execute("SELECT status FROM bookings WHERE id = 2").fetchone()[0], "done")
 
+    def test_cannot_cancel_started_visit(self):
+        self.assertTrue(self.book(day="2030-01-01").json()["ok"])
+        self.enterContext(patch.object(api, "now", return_value=datetime(2030, 1, 1, 12)))
+        self.assertEqual(self.post("/api/cancel", booking_id=1).status_code, 409)
+
     def test_dayoff_validation_and_conflict(self):
         path = "/api/admin/dayoff/add"
         self.assertEqual(self.post(path, ADMIN, date="2030-02-30").status_code, 422)

@@ -136,6 +136,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 .env/
@@ -209,3 +211,4 @@ __marimo__/
 # Local salon database and SQLite sidecar files
 *.sqlite3
 *.sqlite3-*
+*.log

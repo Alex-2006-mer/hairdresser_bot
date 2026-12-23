@@ -18,6 +18,8 @@ def db_connection():
     connection = sqlite3.connect(DB_PATH, timeout=10)
     connection.row_factory = sqlite3.Row
     try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
         yield connection
         connection.commit()
     except Exception:
@@ -31,6 +33,8 @@ def initialize_database():
         db.execute("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.execute(statement)
+        if "reminder_attempts" not in {row[1] for row in db.execute("PRAGMA table_info(bookings)") }:
+            db.execute("ALTER TABLE bookings ADD COLUMN reminder_attempts INTEGER NOT NULL DEFAULT 0")
         duplicate = db.execute("""
             SELECT booking_date, booking_time FROM bookings
             WHERE status = 'booked'
