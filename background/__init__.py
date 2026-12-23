@@ -36,10 +36,15 @@ def process_bookings(now):
         except Exception as error:
             logger.warning(
                 "Reminder for booking %s failed (%s, code %s); will retry",
-                booking["id"], type(error).__name__, getattr(error, "error_code", None),
+                booking["id"],
+                type(error).__name__,
+                getattr(error, "error_code", None),
             )
             with db_connection() as db:
-                db.execute("UPDATE bookings SET reminder_attempts = reminder_attempts + 1 WHERE id = ?", (booking["id"],))
+                db.execute(
+                    "UPDATE bookings SET reminder_attempts = reminder_attempts + 1 WHERE id = ?",
+                    (booking["id"],),
+                )
             continue
         with db_connection() as db:
             db.execute("UPDATE bookings SET reminder_sent = 1 WHERE id = ?", (booking["id"],))

@@ -1,8 +1,10 @@
 from __future__ import annotations
+
+import logging
+import threading
+
 import handlers.default_handlers.start  # noqa: F401 (register handlers)
 from background import reminder_and_cleanup_loop
-import threading
-import logging
 from bot_in import bot
 from database.database__init__ import initialize_database
 

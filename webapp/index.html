@@ -195,6 +195,8 @@ let adminSelectedDate = null;
 let addSelectedDate = null, addSelectedTime = null;
 let adminRefreshTimer = null;
 let adminLoadSeq = 0;      // номер последнего запроса расписания (отбрасываем устаревшие ответы)
+let bookSlotsSeq = 0;
+let addSlotsSeq = 0;
 let adminData = null;       // последние загруженные данные выбранного дня
 let quickDate = null, quickTime = null, quickBusy = false;
 
@@ -332,11 +334,13 @@ function buildBookDates() {
 }
 
 async function loadBookSlots(dateStr) {
+  const seq = ++bookSlotsSeq;
   const grid = document.getElementById("bookSlots");
   grid.innerHTML = '<div class="loader">Загрузка...</div>';
   try {
     const res = await apiFetch(`/api/slots?date=${dateStr}`);
     const data = await res.json();
+    if (seq !== bookSlotsSeq) return;
     grid.innerHTML = "";
     data.slots.forEach(s => {
       const el = document.createElement("div");
@@ -352,7 +356,7 @@ async function loadBookSlots(dateStr) {
       };
       grid.appendChild(el);
     });
-  } catch(e) { grid.textContent = e.message; }
+  } catch(e) { if (seq === bookSlotsSeq) grid.textContent = e.message; }
 }
 
 async function confirmBooking() {
@@ -602,11 +606,13 @@ function openAddClient() {
 function closeModal() { document.getElementById("modalAddClient").classList.remove("open"); }
 
 async function loadAddSlots(dateStr) {
+  const seq = ++addSlotsSeq;
   const grid = document.getElementById("addSlots");
   grid.innerHTML = '<div class="loader">Загрузка...</div>';
   try {
     const res = await apiFetch(`/api/slots?date=${dateStr}&admin=1`);
     const data = await res.json();
+    if (seq !== addSlotsSeq) return;
     grid.innerHTML = "";
     data.slots.forEach(s => {
       const el = document.createElement("div");
@@ -619,7 +625,7 @@ async function loadAddSlots(dateStr) {
       };
       grid.appendChild(el);
     });
-  } catch(e) { grid.textContent = e.message; }
+  } catch(e) { if (seq === addSlotsSeq) grid.textContent = e.message; }
 }
 
 async function submitAddClient() {
