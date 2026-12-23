@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -32,22 +33,46 @@ def reminder_db(monkeypatch):
         yield path
 
 
-def add_booking(client_id: int, *, time_value="12:00", status="booked", reminder_sent=0, attempts=0):
+def add_booking(
+    client_id: int, *, date_value="2030-01-02", time_value="12:00", status="booked",
+    reminder_sent=0, attempts=0,
+):
     with database.db_connection() as db:
         cursor = db.execute(
             """
             INSERT INTO bookings(
                 client_id, booking_date, booking_time, status, created_at,
                 reminder_sent, reminder_attempts
-            ) VALUES (?, '2030-01-02', ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (client_id, time_value, status, datetime.now().isoformat(), reminder_sent, attempts),
+            (client_id, date_value, time_value, status, datetime.now().isoformat(), reminder_sent, attempts),
         )
         return cursor.lastrowid
 
 
 def run_cycle():
     background.process_bookings(datetime(2030, 1, 1, 12, 0))
+
+
+def test_timezone_aware_background_cycle(reminder_db):
+    add_booking(1)
+    with patch.object(background.bot, "send_message") as mocked:
+        background.process_bookings(datetime(2030, 1, 1, 12, 0, tzinfo=ZoneInfo("Europe/Chisinau")))
+    mocked.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("date_value", "current_time"),
+    [
+        ("2030-01-02", datetime(2030, 1, 1, 12, 0, tzinfo=ZoneInfo("Europe/Chisinau"))),
+        ("2030-07-02", datetime(2030, 7, 1, 12, 0, tzinfo=ZoneInfo("Europe/Chisinau"))),
+    ],
+)
+def test_winter_and_summer_salon_timezone(reminder_db, date_value, current_time):
+    add_booking(1, date_value=date_value)
+    with patch.object(background.bot, "send_message") as mocked:
+        background.process_bookings(current_time)
+    mocked.assert_called_once()
 
 
 def test_cancel_during_first_send_skips_second_booking(reminder_db):

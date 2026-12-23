@@ -22,3 +22,5 @@ jobs:
         run: |
           python -c 'from pathlib import Path; print(Path("webapp/index.html").read_text(encoding="utf-8").split("<script>")[-1].split("</script>")[0])' > "$RUNNER_TEMP/mini-app.js"
           node --check "$RUNNER_TEMP/mini-app.js"
+      - name: Run Mini App functional tests
+        run: node tests/test_booking_confirmation.mjs

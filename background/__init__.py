@@ -14,6 +14,10 @@ def booking_key(value: datetime) -> tuple[str, str]:
 
 
 def process_bookings(current_time: datetime) -> None:
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=SALON_TIMEZONE)
+    else:
+        current_time = current_time.astimezone(SALON_TIMEZONE)
     due_until = current_time + timedelta(hours=REMINDER_HOURS_BEFORE)
     with db_connection() as db:
         reminders = db.execute(
@@ -43,7 +47,7 @@ def process_bookings(current_time: datetime) -> None:
 
         booking_time = datetime.fromisoformat(
             f"{booking['booking_date']}T{booking['booking_time']}"
-        )
+        ).replace(tzinfo=SALON_TIMEZONE)
         if booking_time <= current_time:
             continue
 
