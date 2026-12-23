@@ -1,10 +1,13 @@
 import hashlib
 import hmac
 import json
+import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import date as date_cls, datetime, timedelta
+from datetime import date as date_cls
+from datetime import datetime, timedelta
+from time import sleep
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, HTTPException, Request
@@ -13,8 +16,18 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from config.config import ADMINS, BOOKING_CUTOFF_HOURS, SALON_TIMEZONE, TOKEN
+from config.config import (
+    ADMINS,
+    BOOKING_CUTOFF_HOURS,
+    BOOKING_WRITES_PER_MINUTE,
+    DATE_PICK_DAYS_AHEAD,
+    MAX_ACTIVE_BOOKINGS,
+    SALON_TIMEZONE,
+    TOKEN,
+)
 from database.database__init__ import db_connection, initialize_database
+
+logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
 
 @asynccontextmanager
@@ -45,8 +58,14 @@ def telegram_user(request: Request) -> dict:
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise HTTPException(status_code=401, detail="Invalid Telegram authorization") from error
     age = time.time() - auth_date
-    if not -60 <= age <= 24 * 60 * 60 or not isinstance(user, dict) or type(user.get("id")) is not int:
-        raise HTTPException(status_code=401, detail="Telegram authorization has expired or is invalid")
+    if (
+        not -60 <= age <= 24 * 60 * 60
+        or not isinstance(user, dict)
+        or type(user.get("id")) is not int
+    ):
+        raise HTTPException(
+            status_code=401, detail="Telegram authorization has expired or is invalid"
+        )
     return user
 
 
@@ -58,7 +77,7 @@ def require_admin(request: Request) -> int:
 
 
 WORK_START_HOUR = 9
-WORK_END_HOUR = 18      # последний слот начинается в 18:00
+WORK_END_HOUR = 18  # последний слот начинается в 18:00
 SLOT_MINUTES = 30
 
 
@@ -80,6 +99,60 @@ def now() -> datetime:
     return datetime.now(SALON_TIMEZONE).replace(tzinfo=None)
 
 
+def parse_date(value: str) -> date_cls:
+    try:
+        day = date_cls.fromisoformat(value)
+        if day.isoformat() != value:
+            raise ValueError("Expected YYYY-MM-DD")
+        return day
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="Некорректная дата") from error
+
+
+def check_booking_horizon(day: date_cls, is_admin: bool) -> None:
+    if not is_admin and day >= now().date() + timedelta(days=DATE_PICK_DAYS_AHEAD):
+        raise HTTPException(status_code=422, detail="Дата выходит за пределы периода записи")
+
+
+def count_booking_attempt(user_id: int) -> None:
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        minute, elapsed = divmod(int(time.time()), 60)
+        db.execute("DELETE FROM booking_write_limits WHERE minute < ?", (minute,))
+        updated = db.execute(
+            """
+            INSERT INTO booking_write_limits(minute, user_id, attempts) VALUES (?, ?, 1)
+            ON CONFLICT(minute, user_id) DO UPDATE SET attempts = attempts + 1
+            WHERE attempts < ?
+            """,
+            (minute, user_id, BOOKING_WRITES_PER_MINUTE),
+        )
+        if not updated.rowcount:
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком много попыток. Повторите позже.",
+                headers={"Retry-After": str(60 - elapsed)},
+            )
+
+
+def send_notification(chat_id: int, message: str, event: str) -> None:
+    from bot_in import bot
+
+    for attempt in range(2):
+        try:
+            bot.send_message(chat_id, message)
+            return
+        except Exception as error:
+            logger.warning(
+                "Telegram notification failed (%s), attempt %d (%s)",
+                event,
+                attempt + 1,
+                type(error).__name__,
+            )
+            if attempt == 0:
+                sleep(0.2)
+
+
 def earliest_booking_dt(is_admin: bool) -> datetime:
     """Клиент записывается не ближе чем через BOOKING_CUTOFF_HOURS.
     Админ может записать на любое время, которое ещё не началось."""
@@ -88,15 +161,19 @@ def earliest_booking_dt(is_admin: bool) -> datetime:
 
 def day_is_off(db: sqlite3.Connection, day) -> bool:
     return (
-        db.execute("SELECT 1 FROM weekday_offs WHERE weekday=?", (day.weekday(),)).fetchone() is not None
-        or db.execute("SELECT 1 FROM day_offs WHERE date=?", (day.isoformat(),)).fetchone() is not None
+        db.execute("SELECT 1 FROM weekday_offs WHERE weekday=?", (day.weekday(),)).fetchone()
+        is not None
+        or db.execute("SELECT 1 FROM day_offs WHERE date=?", (day.isoformat(),)).fetchone()
+        is not None
     )
 
 
 def booked_times(db: sqlite3.Connection, date_value: str) -> set[str]:
     return {
-        row[0] for row in db.execute(
-            "SELECT booking_time FROM bookings WHERE booking_date=? AND status='booked'", (date_value,)
+        row[0]
+        for row in db.execute(
+            "SELECT booking_time FROM bookings WHERE booking_date=? AND status='booked'",
+            (date_value,),
         ).fetchall()
     }
 
@@ -109,16 +186,18 @@ def free_slot_times(db: sqlite3.Connection, day, is_admin: bool) -> list[str]:
     taken = booked_times(db, day.isoformat())
     earliest = earliest_booking_dt(is_admin)
     return [
-        t for t in SLOT_TIMES
-        if t not in taken and datetime.combine(day, datetime.strptime(t, "%H:%M").time()) >= earliest
+        t
+        for t in SLOT_TIMES
+        if t not in taken
+        and datetime.combine(day, datetime.strptime(t, "%H:%M").time()) >= earliest
     ]
 
 
-def validate_booking_datetime(db: sqlite3.Connection, date_value: str, time_value: str, is_admin: bool = False) -> datetime:
-    try:
-        day = date_cls.fromisoformat(date_value)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail="Некорректные дата или время") from error
+def validate_booking_datetime(
+    db: sqlite3.Connection, date_value: str, time_value: str, is_admin: bool = False
+) -> datetime:
+    day = parse_date(date_value)
+    check_booking_horizon(day, is_admin)
     if time_value not in SLOT_TIMES:
         raise HTTPException(status_code=422, detail="Некорректное время записи")
     booking_dt = datetime.combine(day, datetime.strptime(time_value, "%H:%M").time())
@@ -153,7 +232,7 @@ def is_admin(request: Request):
 
 @app.get("/api/salon")
 def salon():
-    return {"timezone": SALON_TIMEZONE.key}
+    return {"timezone": SALON_TIMEZONE.key, "booking_days": DATE_PICK_DAYS_AHEAD}
 
 
 @app.get("/api/slots")
@@ -161,10 +240,8 @@ def get_slots(date: str, request: Request, admin: bool = False):
     user = telegram_user(request)
     if admin and user["id"] not in ADMINS:
         raise HTTPException(status_code=403, detail="Нет доступа")
-    try:
-        day = date_cls.fromisoformat(date)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail="Некорректная дата") from error
+    day = parse_date(date)
+    check_booking_horizon(day, admin)
     with db_connection() as db:
         free = set(free_slot_times(db, day, is_admin=admin))
     return {"date": day.isoformat(), "slots": [{"time": t, "free": t in free} for t in SLOT_TIMES]}
@@ -181,27 +258,39 @@ def book(req: BookRequest, request: Request):
     user = telegram_user(request)
     if req.user_id != user["id"]:
         raise HTTPException(status_code=403, detail="Нельзя записывать другого пользователя")
+    count_booking_attempt(user["id"])
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
         booking_dt = validate_booking_datetime(db, req.date, req.time)
         booking_date, booking_time = booking_dt.date().isoformat(), booking_dt.strftime("%H:%M")
-        ensure_webapp_client(db, user)
         if booking_time in booked_times(db, booking_date):
             return {"ok": False, "error": "Слот уже занят"}
+        current = now()
+        active = db.execute(
+            """
+            SELECT COUNT(*) FROM bookings WHERE client_id = ? AND status = 'booked'
+            AND (booking_date, booking_time) >= (?, ?)
+            """,
+            (user["id"], current.date().isoformat(), current.strftime("%H:%M")),
+        ).fetchone()[0]
+        if active >= MAX_ACTIVE_BOOKINGS:
+            raise HTTPException(status_code=409, detail="Достигнут лимит активных записей")
+        ensure_webapp_client(db, user)
         db.execute(
             "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
             (user["id"], booking_date, booking_time, datetime.now().isoformat()),
         )
-    from bot_in import bot
     for admin_id in ADMINS:
-        try:
-            bot.send_message(admin_id, f"📝 Новая запись!\nДата: {booking_date}\nВремя: {booking_time}\nUser ID: {user['id']}")
-        except Exception:
-            pass
-    try:
-        bot.send_message(user["id"], f"✅ Вы записаны!\n📅 Дата: {booking_date}\n⏰ Время: {booking_time}")
-    except Exception:
-        pass
+        send_notification(
+            admin_id,
+            f"📝 Новая запись!\nДата: {booking_date}\nВремя: {booking_time}\nUser ID: {user['id']}",
+            "admin_booking",
+        )
+    send_notification(
+        user["id"],
+        f"✅ Вы записаны!\n📅 Дата: {booking_date}\n⏰ Время: {booking_time}",
+        "client_booking",
+    )
     return {"ok": True}
 
 
@@ -226,19 +315,30 @@ class CancelRequest(BaseModel):
 def cancel(req: CancelRequest, request: Request):
     if req.user_id != telegram_user(request)["id"]:
         raise HTTPException(status_code=403, detail="Нет доступа")
+    count_booking_attempt(req.user_id)
     with db_connection() as db:
-        result = db.execute("UPDATE bookings SET status='canceled' WHERE id=? AND client_id=?", (req.booking_id, req.user_id))
-    return {"ok": result.rowcount > 0}
+        row = db.execute(
+            "SELECT booking_date, booking_time, status FROM bookings WHERE id=? AND client_id=?",
+            (req.booking_id, req.user_id),
+        ).fetchone()
+        if not row or row[2] != "booked":
+            raise HTTPException(status_code=409, detail="Активная запись не найдена")
+        if (row[0], row[1]) <= (now().date().isoformat(), now().strftime("%H:%M")):
+            raise HTTPException(status_code=409, detail="Нельзя отменить уже начавшееся посещение")
+        result = db.execute(
+            "UPDATE bookings SET status='canceled' WHERE id=? AND client_id=? AND status='booked'",
+            (req.booking_id, req.user_id),
+        )
+        if not result.rowcount:
+            raise HTTPException(status_code=409, detail="Активная запись не найдена")
+    return {"ok": True}
 
 
 @app.get("/api/admin/bookings")
 def admin_bookings(user_id: int, request: Request, date: str | None = None):
     if user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
-    try:
-        day = date_cls.fromisoformat(date) if date else now().date()
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail="Некорректная дата") from error
+    day = parse_date(date) if date else now().date()
     date_value = day.isoformat()
     with db_connection() as db:
         rows = db.execute(
@@ -270,15 +370,21 @@ def admin_delete_booking(req: DeleteBookingRequest, request: Request):
     if req.user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
-        row = db.execute("SELECT client_id, booking_date, booking_time FROM bookings WHERE id=?", (req.booking_id,)).fetchone()
+        row = db.execute(
+            "SELECT client_id, booking_date, booking_time, status FROM bookings WHERE id=?",
+            (req.booking_id,),
+        ).fetchone()
         if not row:
             return {"ok": False, "error": "Запись не найдена"}
-        db.execute("DELETE FROM bookings WHERE id=?", (req.booking_id,))
-    from bot_in import bot
-    try:
-        bot.send_message(row[0], f"❌ Ваша запись на {row[1]} в {row[2]} была отменена администратором.")
-    except Exception:
-        pass
+        if row[3] != "booked":
+            return {"ok": False, "error": "Запись уже завершена или отменена"}
+        db.execute("UPDATE bookings SET status='canceled' WHERE id=?", (req.booking_id,))
+    if row[0] > 0:
+        send_notification(
+            row[0],
+            f"❌ Ваша запись на {row[1]} в {row[2]} была отменена администратором.",
+            "admin_cancellation",
+        )
     return {"ok": True}
 
 
@@ -287,8 +393,15 @@ def admin_clients(user_id: int, request: Request):
     if user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
-        rows = db.execute("SELECT user_id, username, full_name, registered_at FROM clients ORDER BY registered_at DESC").fetchall()
-    return {"clients": [{"id": row[0], "username": row[1], "name": row[2], "registered_at": row[3]} for row in rows]}
+        rows = db.execute(
+            "SELECT user_id, username, full_name, registered_at FROM clients ORDER BY registered_at DESC"
+        ).fetchall()
+    return {
+        "clients": [
+            {"id": row[0], "username": row[1], "name": row[2], "registered_at": row[3]}
+            for row in rows
+        ]
+    }
 
 
 class AddClientRequest(BaseModel):
@@ -313,7 +426,10 @@ def admin_add_client(req: AddClientRequest, request: Request):
             return {"ok": False, "error": "Слот уже занят"}
         row = db.execute("SELECT MIN(user_id) FROM clients WHERE user_id < 0").fetchone()
         fake_id = (row[0] - 1) if row and row[0] else -1
-        db.execute("INSERT INTO clients(user_id, username, full_name, registered_at) VALUES(?, ?, ?, ?)", (fake_id, "", name, datetime.now().isoformat()))
+        db.execute(
+            "INSERT INTO clients(user_id, username, full_name, registered_at) VALUES(?, ?, ?, ?)",
+            (fake_id, "", name, datetime.now().isoformat()),
+        )
         db.execute(
             "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
             (fake_id, booking_date, booking_time, datetime.now().isoformat()),
@@ -339,8 +455,17 @@ def get_dayoffs(user_id: int, request: Request):
 def add_dayoff(req: DayoffRequest, request: Request):
     if req.user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
+    day = parse_date(req.date).isoformat()
     with db_connection() as db:
-        db.execute("INSERT OR IGNORE INTO day_offs(date) VALUES(?)", (req.date,))
+        db.execute("BEGIN IMMEDIATE")
+        active_count = db.execute(
+            "SELECT COUNT(*) FROM bookings WHERE booking_date=? AND status='booked'", (day,)
+        ).fetchone()[0]
+        if active_count:
+            raise HTTPException(
+                status_code=409, detail=f"На этот день есть активные записи: {active_count}"
+            )
+        db.execute("INSERT OR IGNORE INTO day_offs(date) VALUES(?)", (day,))
     return {"ok": True}
 
 
@@ -349,5 +474,5 @@ def remove_dayoff(req: DayoffRequest, request: Request):
     if req.user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
-        db.execute("DELETE FROM day_offs WHERE date=?", (req.date,))
+        db.execute("DELETE FROM day_offs WHERE date=?", (parse_date(req.date).isoformat(),))
     return {"ok": True}

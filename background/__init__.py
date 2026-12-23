@@ -20,7 +20,7 @@ def process_bookings(now):
             """
             SELECT id, client_id, booking_date, booking_time
             FROM bookings
-            WHERE status = 'booked' AND reminder_sent = 0 AND client_id > 0
+            WHERE status = 'booked' AND reminder_sent = 0 AND client_id > 0 AND reminder_attempts < 3
               AND (booking_date, booking_time) > (?, ?)
               AND (booking_date, booking_time) <= (?, ?)
             """,
@@ -36,8 +36,15 @@ def process_bookings(now):
         except Exception as error:
             logger.warning(
                 "Reminder for booking %s failed (%s, code %s); will retry",
-                booking["id"], type(error).__name__, getattr(error, "error_code", None),
+                booking["id"],
+                type(error).__name__,
+                getattr(error, "error_code", None),
             )
+            with db_connection() as db:
+                db.execute(
+                    "UPDATE bookings SET reminder_attempts = reminder_attempts + 1 WHERE id = ?",
+                    (booking["id"],),
+                )
             continue
         with db_connection() as db:
             db.execute("UPDATE bookings SET reminder_sent = 1 WHERE id = ?", (booking["id"],))

@@ -1,11 +1,17 @@
 import os
 import sqlite3
-from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
+
 from telebot import types
 
-DB_PATH = Path(os.getenv("SALON_DB_PATH", Path(__file__).resolve().parents[1] / "hair_salon_bot.sqlite3")).expanduser().resolve()
+DB_PATH = (
+    Path(os.getenv("SALON_DB_PATH", Path(__file__).resolve().parents[1] / "hair_salon_bot.sqlite3"))
+    .expanduser()
+    .resolve()
+)
+
 
 @contextmanager
 def db_connection():
@@ -18,6 +24,8 @@ def db_connection():
     connection = sqlite3.connect(DB_PATH, timeout=10)
     connection.row_factory = sqlite3.Row
     try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
         yield connection
         connection.commit()
     except Exception:
@@ -26,11 +34,16 @@ def db_connection():
     finally:
         connection.close()
 
+
 def initialize_database():
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.execute(statement)
+        if "reminder_attempts" not in {row[1] for row in db.execute("PRAGMA table_info(bookings)")}:
+            db.execute(
+                "ALTER TABLE bookings ADD COLUMN reminder_attempts INTEGER NOT NULL DEFAULT 0"
+            )
         duplicate = db.execute("""
             SELECT booking_date, booking_time FROM bookings
             WHERE status = 'booked'
@@ -46,6 +59,15 @@ def initialize_database():
             CREATE UNIQUE INDEX IF NOT EXISTS bookings_unique_active_slot
             ON bookings (booking_date, booking_time) WHERE status = 'booked'
         """)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS bookings_client_status_idx ON bookings(client_id, status)"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS bookings_date_status_idx ON bookings(booking_date, status)"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS bookings_reminder_idx ON bookings(status, reminder_sent, booking_date, booking_time)"
+        )
 
 
 SCHEMA = (
@@ -79,8 +101,15 @@ SCHEMA = (
             weekday INTEGER PRIMARY KEY -- 0=Monday ... 6=Sunday
         )
     """,
+    """
+        CREATE TABLE IF NOT EXISTS booking_write_limits (
+            minute INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            attempts INTEGER NOT NULL,
+            PRIMARY KEY (minute, user_id)
+        )
+    """,
 )
-
 
 
 def ensure_client(user: types.User | int, username: str = "", full_name: str = ""):
@@ -93,12 +122,12 @@ def ensure_client(user: types.User | int, username: str = "", full_name: str = "
         username = getattr(user, "username", None) or ""
     if not full_name:
         # last_name у Telegram-пользователя часто None -> не вставляем слово "None"
-        full_name = " ".join(filter(None, [getattr(user, "first_name", None), getattr(user, "last_name", None)]))
+        full_name = " ".join(
+            filter(None, [getattr(user, "first_name", None), getattr(user, "last_name", None)])
+        )
     with db_connection() as db:
         db.execute(
             "INSERT INTO clients(user_id, username, full_name, registered_at) VALUES(?, ?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, full_name=excluded.full_name",
-            (uid, username, full_name, datetime.now().isoformat()))
-
-
-
+            (uid, username, full_name, datetime.now().isoformat()),
+        )
