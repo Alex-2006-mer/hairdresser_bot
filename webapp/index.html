@@ -68,6 +68,9 @@
     .client-name { font-size: 14px; font-weight: 500; }
     .client-sub { font-size: 12px; color: #999; margin-top: 2px; }
     .client-row { cursor: pointer; }
+    .client-search { display:flex; align-items:center; gap:8px; margin:0 0 12px; padding:0 10px; border-radius:12px; background:var(--bg2); color:#999; }
+    .client-search input { min-width:0; flex:1; border:0; outline:0; padding:10px 0; background:transparent; color:inherit; font:inherit; }
+    .client-search button { border:0; background:transparent; color:#999; font-size:20px; display:none; cursor:pointer; }
     .client-profile-head { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
     .client-profile-head h2 { margin: 0; font-size: 18px; }
     .client-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 14px 0; }
@@ -140,6 +143,7 @@
       <button class="atab" id="client-filter-telegram" onclick="setClientFilter('telegram')">Telegram</button>
       <button class="atab" id="client-filter-manual" onclick="setClientFilter('manual')">Вручную</button>
     </div>
+    <div class="client-search"><span>⌕</span><input id="clientSearch" type="search" maxlength="100" placeholder="Поиск по имени или @username" autocomplete="off"><button id="clientSearchClear" type="button" onclick="clearClientSearch()">×</button></div>
     <div id="clientsList"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-client-profile" class="hidden">
@@ -222,6 +226,7 @@ let bookSlotsSeq = 0;
 let addSlotsSeq = 0;
 let clientFilter = "all";
 let clientsLoadSeq = 0;
+let clientSearchTimer = null;
 let clientProfileSeq = 0;
 let clientProfileClientId = null;
 let clientProfileOffset = 0;
@@ -318,6 +323,7 @@ function switchPage(name) {
 
 function adminTab(name) {
   resetClientProfileView();
+  if (name !== "clients") clientsLoadSeq++;
   ["schedule","clients","settings"].forEach(t => {
     document.getElementById(`admin-${t}`).classList.add("hidden");
     const btn = document.getElementById(`atab-${t}`);
@@ -587,12 +593,14 @@ async function loadClients() {
   const container = document.getElementById("clientsList");
   container.innerHTML = '<div class="loader">Загрузка...</div>';
   try {
-    const res = await apiFetch(`/api/admin/clients?user_id=${userId}&source=${clientFilter}`);
+    const params = new URLSearchParams({ user_id: userId, source: clientFilter, search: (document.getElementById("clientSearch")?.value || "").trim() });
+    const res = await apiFetch(`/api/admin/clients?${params.toString()}`);
     const data = await res.json();
     if (seq !== clientsLoadSeq) return;
     updateClientFilterCounts(data.counts || {});
     if (!data.clients.length) {
-      const messages = { all: "Клиентов пока нет", telegram: "Нет клиентов, зарегистрированных через Telegram", manual: "Нет клиентов, добавленных вручную" };
+      const hasSearch = (document.getElementById("clientSearch")?.value || "").trim();
+      const messages = hasSearch ? { all: "Клиенты не найдены", telegram: "Клиенты не найдены", manual: "Клиенты не найдены" } : { all: "Клиентов пока нет", telegram: "Нет клиентов, зарегистрированных через Telegram", manual: "Нет клиентов, добавленных вручную" };
       container.innerHTML = `<div class="empty">${messages[clientFilter]}</div>`;
       return;
     }
@@ -624,6 +632,24 @@ function setClientFilter(filter) {
   });
   loadClients();
 }
+
+function scheduleClientSearch() {
+  clearTimeout(clientSearchTimer);
+  clientSearchTimer = setTimeout(() => loadClients(), 300);
+}
+
+function clearClientSearch() {
+  clearTimeout(clientSearchTimer);
+  const input = document.getElementById("clientSearch");
+  input.value = "";
+  input.focus();
+  loadClients();
+}
+
+document.getElementById("clientSearch")?.addEventListener("input", (event) => {
+  document.getElementById("clientSearchClear").style.display = event.target.value ? "block" : "none";
+  scheduleClientSearch();
+});
 
 function formatClientDate(value) {
   if (!value) return "";
