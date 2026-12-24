@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +12,11 @@ DB_PATH = (
     .expanduser()
     .resolve()
 )
+
+
+def normalize_client_name(value: str) -> str:
+    normalized = unicodedata.normalize("NFC", value or "")
+    return " ".join(normalized.strip().split()).casefold()
 
 
 @contextmanager
@@ -25,6 +31,7 @@ def db_connection():
     connection.row_factory = sqlite3.Row
     try:
         connection.create_function("CASEFOLD", 1, lambda value: (value or "").casefold())
+        connection.create_function("NORMALIZE_NAME", 1, normalize_client_name)
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
         yield connection
