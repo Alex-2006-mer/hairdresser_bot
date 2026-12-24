@@ -139,6 +139,26 @@ class BookingTests(TestCase):
             422,
         )
 
+    def test_rebooking_existing_client_preserves_client_row(self):
+        self.seed_clients()
+        with patch("api.send_notification") as notify:
+            response = self.client.post(
+                "/api/admin/clients/10/bookings", headers=auth(ADMIN),
+                json={"user_id": ADMIN, "date": "2099-01-02", "time": "14:00"},
+            )
+        self.assertEqual(response.status_code, 200)
+        notify.assert_called_once()
+        with database.db_connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM clients").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bookings WHERE client_id=10").fetchone()[0], 1)
+
+    def test_manual_duplicate_name_is_rejected(self):
+        self.seed_clients()
+        response = self.post("/api/admin/add_client", user_id=ADMIN, name="  telegram   user  ", date="2099-01-02", time="14:00")
+        self.assertEqual(response.status_code, 409)
+        with database.db_connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM clients").fetchone()[0], 2)
+
     def seed_profile(self, client_id=10):
         self.seed_clients()
         with database.db_connection() as db:

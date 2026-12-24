@@ -73,6 +73,12 @@
     .client-search input[type="search"]::-webkit-search-cancel-button,
     .client-search input[type="search"]::-webkit-search-decoration { -webkit-appearance:none; appearance:none; display:none; }
     .client-search button { border:0; background:transparent; color:#999; font-size:20px; display:none; cursor:pointer; }
+    .client-suggestions { max-height:180px; overflow-y:auto; }
+    .client-suggestion { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--border); background:var(--bg2); color:inherit; padding:8px; }
+    .client-suggestion small { display:block; color:#999; margin-top:2px; }
+    .client-suggestion-hint { padding:8px; color:#999; font-size:12px; }
+    .client-selected { padding:8px; margin:4px 0 8px; border-radius:8px; background:var(--bg2); }
+    .client-selected button { float:right; border:0; background:transparent; font-size:18px; }
     .client-profile-head { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
     .client-profile-head h2 { margin: 0; font-size: 18px; }
     .client-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 14px 0; }
@@ -203,6 +209,8 @@
     <div class="modal-title">Записать клиента</div>
     <div class="modal-sub" id="quickAddWhen"></div>
     <input class="input" id="quickName" type="text" maxlength="100" placeholder="Имя клиента" autocomplete="off">
+    <div id="quickClientSuggestions" class="client-suggestions"></div>
+    <div id="quickSelectedClient" class="client-selected hidden"></div>
     <button class="btn btn-blue" id="quickAddBtn" onclick="submitQuickAdd()">Записать</button>
     <button class="btn btn-gray modal-close" onclick="closeModalById('modalQuickAdd')">Отмена</button>
   </div>
@@ -236,6 +244,10 @@ let clientProfileLimit = 10;
 let clientsScrollTop = 0;
 let adminData = null;       // последние загруженные данные выбранного дня
 let quickDate = null, quickTime = null, quickBusy = false;
+let quickClientId = null;
+let quickSearchTimer = null;
+let quickSearchSeq = 0;
+let quickExactMatch = false;
 
 // The backend validates this value with the bot token. Never send a user ID as proof of identity.
 async function apiFetch(path, options = {}) {
@@ -471,7 +483,10 @@ function formatDateRu(iso) {
 }
 
 function openModalById(id) { document.getElementById(id).classList.add("open"); }
-function closeModalById(id) { document.getElementById(id).classList.remove("open"); }
+function closeModalById(id) {
+  document.getElementById(id).classList.remove("open");
+  if (id === "modalQuickAdd") resetQuickClientSearch();
+}
 function isModalOpen(id) { return document.getElementById(id).classList.contains("open"); }
 
 function bookingCard(b) {
@@ -554,19 +569,86 @@ function openQuickAdd(date, time) {
   document.getElementById("quickAddWhen").textContent = `${formatDateRu(date)}, ${time}`;
   const input = document.getElementById("quickName");
   input.value = "";
+  resetQuickClientSearch();
+  const selected = document.getElementById("quickSelectedClient");
+  selected.classList.add("hidden");
+  input.readOnly = false;
   openModalById("modalQuickAdd");
   setTimeout(() => input.focus(), 50);
 }
 
+async function searchQuickClients(value) {
+  const seq = ++quickSearchSeq;
+  const query = normalizeQuickClientName(value.replace(/^@/, ""));
+  const list = document.getElementById("quickClientSuggestions");
+  quickExactMatch = false;
+  if (!query) { list.innerHTML = ""; return; }
+  try {
+    const params = new URLSearchParams({ user_id: userId, source: "all", search: query });
+    const res = await apiFetch(`/api/admin/clients?${params.toString()}`);
+    const data = await res.json();
+    if (seq !== quickSearchSeq) return;
+    const ranked = data.clients.map(c => ({ client: c, name: normalizeQuickClientName(c.name), username: normalizeQuickClientName(c.username || "") }))
+      .sort((a, b) => Number(b.name === query) - Number(a.name === query) || Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) || a.name.localeCompare(b.name));
+    quickExactMatch = ranked.some(item => item.name === query);
+    list.innerHTML = ranked.map(({ client: c }) => `<button type="button" class="client-suggestion" data-client-id="${c.id}">${esc(c.name)}<small>${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"} · ${new Date(c.registered_at).toLocaleDateString("ru-RU")}</small></button>`).join("") || `<div class="client-suggestion-hint">Будет создан новый клиент</div>`;
+    list.querySelectorAll("[data-client-id]").forEach(button => button.onclick = () => selectQuickClient(data.clients.find(c => String(c.id) === button.dataset.clientId)));
+  } catch (error) { if (seq === quickSearchSeq) list.innerHTML = ""; }
+}
+
+function normalizeQuickClientName(value) {
+  return (value || "").normalize("NFC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+function resetQuickClientSearch() {
+  clearTimeout(quickSearchTimer);
+  quickSearchSeq++;
+  quickClientId = null;
+  quickExactMatch = false;
+  document.getElementById("quickClientSuggestions").innerHTML = "";
+  document.getElementById("quickSelectedClient").classList.add("hidden");
+}
+
+function selectQuickClient(client) {
+  clearTimeout(quickSearchTimer);
+  quickSearchSeq++;
+  quickClientId = client.id;
+  document.getElementById("quickName").value = client.name;
+  document.getElementById("quickClientSuggestions").innerHTML = "";
+  const selected = document.getElementById("quickSelectedClient");
+  selected.innerHTML = `${esc(client.name)} <button type="button" onclick="clearQuickClient()">×</button>`;
+  selected.classList.remove("hidden");
+}
+
+function clearQuickClient() {
+  quickClientId = null;
+  document.getElementById("quickSelectedClient").classList.add("hidden");
+  const input = document.getElementById("quickName");
+  input.readOnly = false;
+  input.focus();
+}
+
+document.getElementById("quickName")?.addEventListener("input", (event) => {
+  quickSearchSeq++;
+  quickExactMatch = false;
+  document.getElementById("quickClientSuggestions").innerHTML = "";
+  if (quickClientId) clearQuickClient();
+  clearTimeout(quickSearchTimer);
+  quickSearchTimer = setTimeout(() => searchQuickClients(event.target.value), 300);
+});
+
 async function submitQuickAdd() {
   const name = document.getElementById("quickName").value.trim();
   if (!name) { tg.showAlert("Введите имя клиента"); return; }
+  if (quickExactMatch && !quickClientId) { tg.showAlert("Клиент с таким именем уже существует. Выберите его из списка или уточните имя."); return; }
   if (quickBusy) return;
   quickBusy = true;
   const btn = document.getElementById("quickAddBtn");
   btn.disabled = true;
   try {
-    const res = await apiFetch(`/api/admin/add_client`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ user_id: userId, name, date: quickDate, time: quickTime }) });
+    const path = quickClientId ? `/api/admin/clients/${quickClientId}/bookings` : "/api/admin/add_client";
+    const payload = quickClientId ? { user_id: userId, date: quickDate, time: quickTime } : { user_id: userId, name, date: quickDate, time: quickTime };
+    const res = await apiFetch(path, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
     const data = await res.json();
     closeModalById("modalQuickAdd");
     await loadAdminBookings(adminSelectedDate);   // список свободных обновится и в открытом окне

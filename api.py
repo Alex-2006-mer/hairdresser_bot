@@ -25,7 +25,7 @@ from config.config import (
     SALON_TIMEZONE,
     TOKEN,
 )
-from database.database__init__ import db_connection, initialize_database
+from database.database__init__ import db_connection, initialize_database, normalize_client_name
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -530,6 +530,16 @@ def admin_add_client(req: AddClientRequest, request: Request):
         raise HTTPException(status_code=422, detail="Введите имя клиента (до 100 символов)")
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
+        normalized_name = normalize_client_name(name)
+        duplicate = db.execute(
+            "SELECT user_id FROM clients WHERE NORMALIZE_NAME(full_name) = ? LIMIT 1",
+            (normalized_name,),
+        ).fetchone()
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="Клиент с таким именем уже существует. Выберите его из списка или уточните имя нового клиента.",
+            )
         booking_dt = validate_booking_datetime(db, req.date, req.time, is_admin=True)
         booking_date, booking_time = booking_dt.date().isoformat(), booking_dt.strftime("%H:%M")
         if booking_time in booked_times(db, booking_date):
@@ -543,6 +553,42 @@ def admin_add_client(req: AddClientRequest, request: Request):
         db.execute(
             "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
             (fake_id, booking_date, booking_time, datetime.now().isoformat()),
+        )
+    return {"ok": True}
+
+
+class ExistingClientBookingRequest(BaseModel):
+    user_id: int
+    date: str
+    time: str
+
+
+@app.post("/api/admin/clients/{client_id}/bookings")
+def admin_book_existing_client(
+    client_id: int, req: ExistingClientBookingRequest, request: Request
+):
+    if require_admin(request) != req.user_id:
+        raise HTTPException(status_code=403, detail="Нет доступа")
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        client = db.execute(
+            "SELECT user_id FROM clients WHERE user_id = ?", (client_id,)
+        ).fetchone()
+        if client is None:
+            raise HTTPException(status_code=404, detail="Клиент не найден")
+        booking_dt = validate_booking_datetime(db, req.date, req.time, is_admin=True)
+        booking_date, booking_time = booking_dt.date().isoformat(), booking_dt.strftime("%H:%M")
+        if booking_time in booked_times(db, booking_date):
+            raise HTTPException(status_code=409, detail="Слот уже занят")
+        db.execute(
+            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
+            (client_id, booking_date, booking_time, datetime.now().isoformat()),
+        )
+    if client_id > 0:
+        send_notification(
+            client_id,
+            f"✅ Администратор записал вас на посещение.\n\n📅 Дата: {booking_date}\n⏰ Время: {booking_time}\n\nПосмотреть запись можно в разделе «Мои записи».",
+            "admin_rebooking",
         )
     return {"ok": True}
 
