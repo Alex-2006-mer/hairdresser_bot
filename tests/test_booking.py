@@ -64,6 +64,47 @@ class BookingTests(TestCase):
     def book(self, user_id=10, time_value="12:00", day=DAY):
         return self.post("/api/book", user_id, date=day, time=time_value)
 
+    def seed_clients(self):
+        database.initialize_database()
+        with database.db_connection() as db:
+            db.executemany(
+                "INSERT INTO clients(user_id, username, full_name, registered_at) VALUES (?, ?, ?, ?)",
+                [(10, "telegram_user", "Telegram User", "2030-01-01T10:00:00"),
+                 (-1, "", "Manual User", "2030-01-02T10:00:00")],
+            )
+
+    def test_admin_clients_segmentation_and_counts(self):
+        self.seed_clients()
+        all_clients = self.client.get("/api/admin/clients?user_id=99", headers=auth(ADMIN)).json()
+        telegram = self.client.get("/api/admin/clients?user_id=99&source=telegram", headers=auth(ADMIN)).json()
+        manual = self.client.get("/api/admin/clients?user_id=99&source=manual", headers=auth(ADMIN)).json()
+        self.assertEqual(all_clients["counts"], {"all": 2, "telegram": 1, "manual": 1})
+        self.assertEqual([item["source"] for item in all_clients["clients"]], ["manual", "telegram"])
+        self.assertEqual(telegram["clients"][0]["source"], "telegram")
+        self.assertEqual(manual["clients"][0]["source"], "manual")
+        self.assertEqual(manual["clients"][0]["username"], "")
+
+    def test_admin_clients_empty_category_and_default_source(self):
+        self.seed_clients()
+        response = self.client.get("/api/admin/clients?user_id=99", headers=auth(ADMIN))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["clients"]), 2)
+        with database.db_connection() as db:
+            db.execute("DELETE FROM clients WHERE user_id < 0")
+        response = self.client.get("/api/admin/clients?user_id=99&source=manual", headers=auth(ADMIN))
+        self.assertEqual(response.json()["clients"], [])
+        self.assertEqual(response.json()["counts"], {"all": 1, "telegram": 1, "manual": 0})
+
+    def test_admin_clients_rejects_invalid_source_and_non_admin(self):
+        self.assertEqual(
+            self.client.get("/api/admin/clients?user_id=99&source=other", headers=auth(ADMIN)).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.get("/api/admin/clients?user_id=10", headers=auth(10)).status_code,
+            403,
+        )
+
     def test_authorization(self):
         path = "/api/admin/clients?user_id=99"
         self.assertEqual(self.client.get(path).status_code, 401)
