@@ -888,17 +888,6 @@ def save_work_schedule(req: ScheduleRequest, request: Request):
                 status_code=409,
                 detail=f"Невозможно сохранить график. Конфликтующих записей: {len(candidate_conflicts)} ({summary})",
             )
-        if False:
-            for row in db.execute(
-                "SELECT booking_date, booking_time FROM bookings WHERE status='booked' AND booking_date>=?",
-                (now().date().isoformat(),),
-            ):
-                day = date_cls.fromisoformat(row[0])
-                if day.weekday() not in req.weekdays:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Невозможно сохранить график. На {row[0]} в {row[1]} уже есть запись",
-                    )
         db.execute(
             "UPDATE work_schedule SET start_time=?,end_time=?,duration_minutes=?,weekdays=?,break_enabled=?,break_start=?,break_end=?,revision=revision+1 WHERE id=1",
             (
