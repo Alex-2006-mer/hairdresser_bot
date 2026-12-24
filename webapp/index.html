@@ -101,6 +101,21 @@
     .modal-overlay.top { z-index: 210; }
     .modal-sub { font-size: 13px; color: #999; margin: -8px 0 14px; }
     .modal-close { margin-top: 6px; }
+    .settings-group { margin: 16px 0; }
+    .settings-group-title { color:#8a8a8a; font-size:11px; letter-spacing:.7px; margin:0 12px 7px; }
+    .settings-card { background:var(--bg2); border-radius:15px; overflow:hidden; }
+    .settings-row { width:100%; min-height:52px; padding:10px 12px; border:0; border-bottom:1px solid var(--border); background:transparent; color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left; font:inherit; cursor:pointer; }
+    .settings-row:last-child { border-bottom:0; }
+    .settings-row span:last-child { color:#8a8a8a; font-size:13px; white-space:nowrap; text-align:right; }
+    .settings-row:active { background:rgba(42,171,238,.10); }
+    .settings-editor { background:var(--bg2); border-radius:15px; padding:16px; margin-top:16px; }
+    .settings-editor h3 { font-size:17px; margin-bottom:14px; }
+    .settings-days { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 14px; }
+    .settings-day { min-width:44px; min-height:44px; border:0; border-radius:12px; background:var(--bg); color:var(--text); font-weight:600; }
+    .settings-day.active { background:var(--blue); color:#fff; }
+    .settings-actions { display:flex; gap:8px; margin-top:14px; }
+    .settings-actions .btn { min-height:44px; padding:10px; }
+    @media (max-width:340px) { .page { padding-left:12px; padding-right:12px; } .settings-row { padding-left:10px; padding-right:10px; } }
   </style>
 </head>
 <body>
@@ -159,6 +174,15 @@
     <div id="clientProfileContent"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-settings" class="hidden">
+    <div id="settingsLoading" class="loader">Загрузка настроек...</div>
+    <div id="settingsCards" class="hidden">
+      <div class="settings-group"><div class="settings-group-title">ОСНОВНОЙ ГРАФИК</div><div class="settings-card">
+        <button class="settings-row" type="button" onclick="openScheduleEditor('time')"><span>🕐 <b>Рабочее время</b></span><span id="summaryTime">— ›</span></button>
+        <button class="settings-row" type="button" onclick="openScheduleEditor('duration')"><span>⏱ <b>Длительность записи</b></span><span id="summaryDuration">— ›</span></button>
+        <button class="settings-row" type="button" onclick="openScheduleEditor('days')"><span>📅 <b>Рабочие дни</b></span><span id="summaryDays">— ›</span></button>
+        <button class="settings-row" type="button" onclick="openScheduleEditor('break')"><span>☕ <b>Обеденный перерыв</b></span><span id="summaryBreak">— ›</span></button>
+      </div></div>
+    </div>
     <div class="sec">🕐 Рабочий график</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label>Начало<input class="input" id="scheduleStart" type="time"></label><label>Окончание<input class="input" id="scheduleEnd" type="time"></label></div>
     <label>Длительность<select class="input" id="scheduleDuration"><option>15</option><option>20</option><option>30</option><option>45</option><option>60</option><option>90</option><option>120</option></select></label>
@@ -856,7 +880,21 @@ async function loadDayoffs() {
   } catch(e) { document.getElementById("dayoffList").textContent = e.message; }
 }
 
-async function loadScheduleSettings() {
+let scheduleState = null;
+let scheduleRequestSeq = 0;
+
+function hideLegacySettings() {
+  ["scheduleStart", "scheduleEnd", "scheduleDuration", "scheduleWeekdays", "scheduleBreak", "scheduleBreakFields", "saveScheduleBtn", "dateScheduleDate", "vacStart", "vacEnd", "dayoffInput"].forEach(id => { const el = document.getElementById(id); if (el) { const block = el.closest("label, div") || el; if (id === "scheduleStart" || id === "dateScheduleDate" || id === "vacStart" || id === "dayoffInput") block.style.display = "none"; } });
+}
+function scheduleDaysLabel(days) { if (days.length === 7) return "Ежедневно"; const names=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]; return days.length >= 2 && days.every((d,i)=>d===days[0]+i) ? `${names[days[0]]}–${names[days.at(-1)]}` : days.map(d=>names[d]).join(", "); }
+function renderScheduleCards() { const s=scheduleState; document.getElementById("summaryTime").textContent=`${s.start}–${s.end} ›`; document.getElementById("summaryDuration").textContent=`${s.duration} мин ›`; document.getElementById("summaryDays").textContent=`${scheduleDaysLabel(s.weekdays)} ›`; document.getElementById("summaryBreak").textContent=`${s.break_enabled ? `${s.break_start}–${s.break_end}` : "Выключен"} ›`; document.getElementById("settingsLoading").classList.add("hidden"); document.getElementById("settingsCards").classList.remove("hidden"); }
+async function loadScheduleSettings() { const seq=++scheduleRequestSeq; const loading=document.getElementById("settingsLoading"); loading.textContent="Загрузка настроек..."; loading.classList.remove("hidden"); document.getElementById("settingsCards").classList.add("hidden"); try { const res=await apiFetch(`/api/admin/work-schedule?user_id=${encodeURIComponent(userId)}`); const data=await res.json(); if(seq!==scheduleRequestSeq)return; if(!res.ok)throw Error(data.detail||"Не удалось загрузить настройки"); scheduleState={...data,weekdays:[...data.weekdays]}; renderScheduleCards(); hideLegacySettings(); } catch(e) { if(seq!==scheduleRequestSeq)return; loading.innerHTML=`<div>Не удалось загрузить настройки</div><button class="btn-sm btn-sm-blue" type="button" onclick="loadScheduleSettings()">Повторить</button>`; } }
+function closeScheduleEditor(){ const editor=document.getElementById("settingsEditor"); editor.classList.add("hidden"); editor.innerHTML=""; if(window.Telegram?.WebApp?.BackButton) window.Telegram.WebApp.BackButton.hide(); }
+function editorShell(title, body){ const editor=document.getElementById("settingsEditor"); editor.innerHTML=`<div class="settings-editor"><h3>${title}</h3>${body}<div class="settings-actions"><button class="btn btn-blue" id="editorSave">Сохранить</button><button class="btn btn-gray" id="editorCancel">Отмена</button></div></div>`; editor.classList.remove("hidden"); document.getElementById("editorCancel").onclick=closeScheduleEditor; if(window.Telegram?.WebApp?.BackButton){window.Telegram.WebApp.BackButton.show();window.Telegram.WebApp.BackButton.offClick(closeScheduleEditor);window.Telegram.WebApp.BackButton.onClick(closeScheduleEditor);} return editor; }
+function openScheduleEditor(kind){ const s={...scheduleState,weekdays:[...scheduleState.weekdays]}; let body=""; if(kind==='time') body=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label>Начало<input class="input" id="editStart" type="time" value="${s.start}"></label><label>Окончание<input class="input" id="editEnd" type="time" value="${s.end}"></label></div>`; if(kind==='duration') body=`<div class="settings-days">${[15,20,30,45,60,90,120].map(v=>`<button type="button" class="settings-day ${v===s.duration?'active':''}" data-duration="${v}">${v} мин</button>`).join("")}</div><div class="modal-sub">Изменение длительности применяется к новым записям.</div>`; if(kind==='days') body=`<div class="settings-days">${["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map((v,i)=>`<button type="button" class="settings-day ${s.weekdays.includes(i)?'active':''}" data-day="${i}">${v}</button>`).join("")}</div>`; if(kind==='break') body=`<label>Включить перерыв <input id="editBreak" type="checkbox" ${s.break_enabled?'checked':''}></label><div id="editBreakFields" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><input class="input" id="editBreakStart" type="time" value="${s.break_start||''}"><input class="input" id="editBreakEnd" type="time" value="${s.break_end||''}"></div>`; editorShell(kind==='time'?'Рабочее время':kind==='duration'?'Длительность записи':kind==='days'?'Рабочие дни':'Обеденный перерыв',body); document.querySelectorAll('[data-duration]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-duration]').forEach(x=>x.classList.remove('active'));b.classList.add('active');}); document.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{b.classList.toggle('active');}); const br=document.getElementById('editBreak'); if(br){const fields=document.getElementById('editBreakFields'); const sync=()=>fields.classList.toggle('hidden',!br.checked);br.onchange=sync;sync();} document.getElementById('editorSave').onclick=()=>saveScheduleEditor(kind,s); }
+async function saveScheduleEditor(kind, original){ const btn=document.getElementById('editorSave'); if(btn.disabled)return; const next={...scheduleState,weekdays:[...scheduleState.weekdays]}; if(kind==='time'){next.start=document.getElementById('editStart').value;next.end=document.getElementById('editEnd').value;} if(kind==='duration')next.duration=Number(document.querySelector('[data-duration].active').dataset.duration); if(kind==='days'){next.weekdays=[...document.querySelectorAll('[data-day].active')].map(x=>Number(x.dataset.day));if(!next.weekdays.length){tg.showAlert('Выберите хотя бы один рабочий день');return;}} if(kind==='break'){next.break_enabled=document.getElementById('editBreak').checked;next.break_start=document.getElementById('editBreakStart').value||null;next.break_end=document.getElementById('editBreakEnd').value||null;} btn.disabled=true; try{const res=await apiFetch('/api/admin/work-schedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...next,user_id:userId})});const data=await res.json();if(!res.ok)throw Error(data.detail||'Ошибка сохранения');scheduleState={...next,revision:data.revision};renderScheduleCards();closeScheduleEditor();tg.showAlert('График сохранён');}catch(e){tg.showAlert(e.message);}finally{btn.disabled=false;} }
+
+async function loadLegacyScheduleSettings() {
   const data = await (await apiFetch(`/api/admin/work-schedule?user_id=${userId}`)).json();
   scheduleStart.value=data.start; scheduleEnd.value=data.end; scheduleDuration.value=data.duration; scheduleBreak.checked=data.break_enabled; scheduleBreakStart.value=data.break_start||""; scheduleBreakEnd.value=data.break_end||""; scheduleBreakFields.classList.toggle("hidden", !data.break_enabled); window.scheduleRevision=data.revision;
   scheduleWeekdays.innerHTML=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map((d,i)=>`<label><input type="checkbox" class="weekday" value="${i}" ${data.weekdays.includes(i)?"checked":""}>${d}</label>`).join("");
