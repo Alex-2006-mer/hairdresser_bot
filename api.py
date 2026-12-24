@@ -225,14 +225,32 @@ def free_slot_times(db: sqlite3.Connection, day, is_admin: bool) -> list[str]:
     время не занято и не прошло / не слишком близко. И счётчики, и список слотов берутся отсюда."""
     if day_is_off(db, day):
         return []
-    taken = booked_times(db, day.isoformat())
     earliest = earliest_booking_dt(is_admin)
     return [
         t
         for t in slot_times(db, day)
-        if t not in taken
-        and datetime.combine(day, datetime.strptime(t, "%H:%M").time()) >= earliest
+        if datetime.combine(day, datetime.strptime(t, "%H:%M").time()) >= earliest
+        and slot_is_available(db, day, t)
     ]
+
+
+def slot_is_available(
+    db: sqlite3.Connection, day, time_value: str, ignore_same_start: bool = False
+) -> bool:
+    config = schedule_for(db, day)
+    if not config:
+        return False
+    start = datetime.combine(day, datetime.strptime(time_value, "%H:%M").time())
+    for row in db.execute(
+        "SELECT booking_time, COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'",
+        (day.isoformat(),),
+    ):
+        existing = datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
+        if ignore_same_start and existing == start:
+            continue
+        if overlaps(start, config["duration"], existing, row[1]):
+            return False
+    return True
 
 
 def validate_booking_datetime(
@@ -255,13 +273,8 @@ def validate_booking_datetime(
         and end.time() > datetime.strptime(config["break_start"], "%H:%M").time()
     ):
         raise HTTPException(status_code=422, detail="Время попадает на обеденный перерыв")
-    for row in db.execute(
-        "SELECT booking_time, COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'",
-        (date_value,),
-    ):
-        other = datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
-        if other != booking_dt and overlaps(booking_dt, config["duration"], other, row[1]):
-            raise HTTPException(status_code=409, detail="Время уже занято")
+    if not slot_is_available(db, day, time_value, ignore_same_start=True):
+        raise HTTPException(status_code=409, detail="Время уже занято")
     return booking_dt
 
 
@@ -301,7 +314,7 @@ def get_slots(date: str, request: Request, admin: bool = False):
     check_booking_horizon(day, admin)
     with db_connection() as db:
         free = set(free_slot_times(db, day, is_admin=admin))
-    times = slot_times(db, day)
+        times = slot_times(db, day)
     return {"date": day.isoformat(), "slots": [{"time": t, "free": t in free} for t in times]}
 
 
@@ -415,12 +428,13 @@ def admin_bookings(user_id: int, request: Request, date: str | None = None):
         ).fetchall()
         day_off = day_is_off(db, day)
         free = free_slot_times(db, day, is_admin=True)
+        total_slots = len(slot_times(db, day))
     return {
         "date": date_value,
         "bookings": [{"id": row[0], "time": row[1], "name": row[2]} for row in rows],
         "free": free,
         "day_off": day_off,
-        "total_slots": len(slot_times(db, day)),
+        "total_slots": total_slots,
     }
 
 
@@ -763,13 +777,16 @@ def schedule_conflicts_for_base(db, request: ScheduleRequest) -> list[sqlite3.Ro
     rows = db.execute(
         "SELECT b.booking_date,b.booking_time,b.duration_minutes,c.full_name "
         "FROM bookings b JOIN clients c ON c.user_id=b.client_id "
-        "WHERE b.status='booked' AND (b.booking_date,b.booking_time)>= (?,?) "
+        "WHERE b.status='booked' "
         "ORDER BY b.booking_date,b.booking_time",
-        (now().date().isoformat(), now().strftime("%H:%M")),
+        (),
     ).fetchall()
     conflicts = []
     for row in rows:
         day = date_cls.fromisoformat(row[0])
+        booking_start = datetime.combine(day, datetime.strptime(row[1], "%H:%M").time())
+        if booking_start + timedelta(minutes=row[2] or 30) <= now():
+            continue
         if db.execute(
             "SELECT 1 FROM vacations WHERE start_date<=? AND end_date>=?", (row[0], row[0])
         ).fetchone():
@@ -951,6 +968,30 @@ def delete_date_schedule(date: str, user_id: int, request: Request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     day = parse_date(date)
     with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        base = db.execute(
+            "SELECT start_time,end_time,duration_minutes,weekdays,break_enabled,break_start,break_end FROM work_schedule WHERE id=1"
+        ).fetchone()
+        active = db.execute(
+            "SELECT booking_time,COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'",
+            (day.isoformat(),),
+        ).fetchall()
+        if active:
+            if day.weekday() not in {int(value) for value in base[3].split(",") if value}:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Невозможно удалить настройку. Конфликтующих записей: {len(active)}",
+                )
+            work_start = datetime.combine(day, datetime.strptime(base[0], "%H:%M").time())
+            work_end = datetime.combine(day, datetime.strptime(base[1], "%H:%M").time())
+            for booking_time, duration in active:
+                start = datetime.combine(day, datetime.strptime(booking_time, "%H:%M").time())
+                end = start + timedelta(minutes=duration)
+                if start < work_start or end > work_end:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Невозможно удалить настройку. Конфликтующих записей: {len(active)}",
+                    )
         db.execute("DELETE FROM date_schedules WHERE date=?", (day.isoformat(),))
     return {"ok": True}
 

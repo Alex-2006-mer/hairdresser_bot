@@ -35,6 +35,16 @@ def validate_config(
         bs, be = hhmm(break_start), hhmm(break_end)
         if not (start_t < bs < be < end_t):
             raise ValueError("Перерыв должен быть внутри рабочего дня")
+        config = {
+            "start": start,
+            "end": end,
+            "duration": duration,
+            "break_enabled": True,
+            "break_start": break_start,
+            "break_end": break_end,
+        }
+        if not slots_for(config):
+            raise ValueError("После применения перерыва не остаётся доступного слота")
 
 
 def slots_for(config: dict) -> list[str]:

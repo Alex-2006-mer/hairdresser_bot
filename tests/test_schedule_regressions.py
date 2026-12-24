@@ -1,0 +1,118 @@
+import os
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from test_booking import ADMIN, auth
+
+
+class TestScheduleRegression:
+    def setup_method(self):
+        with patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1"}):
+            import api
+            import database.database__init__ as database
+
+        self.api = api
+        self.api.TOKEN = "123456:test-only"
+        self.api.ADMINS = {ADMIN}
+        self.api.time = type("Clock", (), {"time": staticmethod(lambda: 1_800_000_000)})
+        self.database = database
+        self.temp = TemporaryDirectory()
+        self.db_path = Path(self.temp.name) / "schedule.sqlite3"
+        self.patch_db = patch.object(database, "DB_PATH", self.db_path)
+        self.patch_db.start()
+        self.patch_now = patch.object(api, "now", return_value=datetime(2030, 1, 1, 8, 0))
+        self.patch_now.start()
+        self.client = TestClient(api.app)
+        database.initialize_database()
+
+    def teardown_method(self):
+        self.patch_now.stop()
+        self.patch_db.stop()
+        self.temp.cleanup()
+
+    def test_slots_and_admin_bookings_use_open_connection(self):
+        headers = auth(10)
+        assert (
+            self.client.get(
+                "/api/slots", params={"date": "2030-01-02"}, headers=headers
+            ).status_code
+            == 200
+        )
+        assert (
+            self.client.get(
+                "/api/slots", params={"date": "2030-01-02", "admin": "true"}, headers=auth(ADMIN)
+            ).status_code
+            == 200
+        )
+        assert (
+            self.client.get(
+                "/api/admin/bookings",
+                params={"user_id": ADMIN, "date": "2030-01-02"},
+                headers=auth(ADMIN),
+            ).status_code
+            == 200
+        )
+
+    def test_free_slots_respect_saved_visit_duration(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute("UPDATE work_schedule SET duration_minutes=60")
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(10,'2030-01-02','10:00','2030-01-01',60)"
+            )
+        response = self.client.get(
+            "/api/admin/bookings",
+            params={"user_id": ADMIN, "date": "2030-01-02"},
+            headers=auth(ADMIN),
+        )
+        assert response.status_code == 200
+        assert "10:00" not in response.json()["free"]
+        assert "10:30" not in response.json()["free"]
+        assert "11:00" in response.json()["free"]
+
+    def test_started_visit_blocks_schedule_change(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(10,'2030-01-01','10:00','2030-01-01',60)"
+            )
+        self.patch_now.stop()
+        self.patch_now = patch.object(self.api, "now", return_value=datetime(2030, 1, 1, 10, 10))
+        self.patch_now.start()
+        response = self.client.put(
+            "/api/admin/work-schedule",
+            headers=auth(ADMIN),
+            json={
+                "user_id": ADMIN,
+                "start": "11:00",
+                "end": "18:30",
+                "duration": 30,
+                "weekdays": [0, 1, 2, 3, 4, 5, 6],
+                "revision": 1,
+            },
+        )
+        assert response.status_code == 409
+
+    def test_delete_date_schedule_checks_resulting_base(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute(
+                "INSERT INTO date_schedules(date,is_working,start_time,end_time,duration_minutes) VALUES('2030-01-02',1,'07:00','18:30',30)"
+            )
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(10,'2030-01-02','07:00','2030-01-01',30)"
+            )
+        response = self.client.delete(
+            "/api/admin/date-schedules/2030-01-02", params={"user_id": ADMIN}, headers=auth(ADMIN)
+        )
+        assert response.status_code == 409
+        with self.database.db_connection() as db:
+            assert (
+                db.execute(
+                    "SELECT COUNT(*) FROM date_schedules WHERE date='2030-01-02'"
+                ).fetchone()[0]
+                == 1
+            )
