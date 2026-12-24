@@ -76,6 +76,7 @@
     .client-suggestions { max-height:180px; overflow-y:auto; }
     .client-suggestion { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--border); background:var(--bg2); color:inherit; padding:8px; }
     .client-suggestion small { display:block; color:#999; margin-top:2px; }
+    .client-suggestion-hint { padding:8px; color:#999; font-size:12px; }
     .client-selected { padding:8px; margin:4px 0 8px; border-radius:8px; background:var(--bg2); }
     .client-selected button { float:right; border:0; background:transparent; font-size:18px; }
     .client-profile-head { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
@@ -246,6 +247,7 @@ let quickDate = null, quickTime = null, quickBusy = false;
 let quickClientId = null;
 let quickSearchTimer = null;
 let quickSearchSeq = 0;
+let quickExactMatch = false;
 
 // The backend validates this value with the bot token. Never send a user ID as proof of identity.
 async function apiFetch(path, options = {}) {
@@ -481,7 +483,10 @@ function formatDateRu(iso) {
 }
 
 function openModalById(id) { document.getElementById(id).classList.add("open"); }
-function closeModalById(id) { document.getElementById(id).classList.remove("open"); }
+function closeModalById(id) {
+  document.getElementById(id).classList.remove("open");
+  if (id === "modalQuickAdd") resetQuickClientSearch();
+}
 function isModalOpen(id) { return document.getElementById(id).classList.contains("open"); }
 
 function bookingCard(b) {
@@ -564,8 +569,7 @@ function openQuickAdd(date, time) {
   document.getElementById("quickAddWhen").textContent = `${formatDateRu(date)}, ${time}`;
   const input = document.getElementById("quickName");
   input.value = "";
-  quickClientId = null;
-  document.getElementById("quickClientSuggestions").innerHTML = "";
+  resetQuickClientSearch();
   const selected = document.getElementById("quickSelectedClient");
   selected.classList.add("hidden");
   input.readOnly = false;
@@ -575,17 +579,34 @@ function openQuickAdd(date, time) {
 
 async function searchQuickClients(value) {
   const seq = ++quickSearchSeq;
-  const query = value.trim();
+  const query = normalizeQuickClientName(value.replace(/^@/, ""));
   const list = document.getElementById("quickClientSuggestions");
+  quickExactMatch = false;
   if (!query) { list.innerHTML = ""; return; }
   try {
     const params = new URLSearchParams({ user_id: userId, source: "all", search: query });
     const res = await apiFetch(`/api/admin/clients?${params.toString()}`);
     const data = await res.json();
     if (seq !== quickSearchSeq) return;
-    list.innerHTML = data.clients.slice(0, 8).map(c => `<button type="button" class="client-suggestion" data-client-id="${c.id}">${esc(c.name)}<small>${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"} · ${new Date(c.registered_at).toLocaleDateString("ru-RU")}</small></button>`).join("");
+    const ranked = data.clients.map(c => ({ client: c, name: normalizeQuickClientName(c.name), username: normalizeQuickClientName(c.username || "") }))
+      .sort((a, b) => Number(b.name === query) - Number(a.name === query) || Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) || a.name.localeCompare(b.name));
+    quickExactMatch = ranked.some(item => item.name === query);
+    list.innerHTML = ranked.map(({ client: c }) => `<button type="button" class="client-suggestion" data-client-id="${c.id}">${esc(c.name)}<small>${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"} · ${new Date(c.registered_at).toLocaleDateString("ru-RU")}</small></button>`).join("") || `<div class="client-suggestion-hint">Будет создан новый клиент</div>`;
     list.querySelectorAll("[data-client-id]").forEach(button => button.onclick = () => selectQuickClient(data.clients.find(c => String(c.id) === button.dataset.clientId)));
   } catch (error) { if (seq === quickSearchSeq) list.innerHTML = ""; }
+}
+
+function normalizeQuickClientName(value) {
+  return (value || "").normalize("NFC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+function resetQuickClientSearch() {
+  clearTimeout(quickSearchTimer);
+  quickSearchSeq++;
+  quickClientId = null;
+  quickExactMatch = false;
+  document.getElementById("quickClientSuggestions").innerHTML = "";
+  document.getElementById("quickSelectedClient").classList.add("hidden");
 }
 
 function selectQuickClient(client) {
@@ -607,6 +628,7 @@ function clearQuickClient() {
 
 document.getElementById("quickName")?.addEventListener("input", (event) => {
   if (quickClientId) clearQuickClient();
+  quickSearchSeq++;
   clearTimeout(quickSearchTimer);
   quickSearchTimer = setTimeout(() => searchQuickClients(event.target.value), 300);
 });
@@ -614,6 +636,7 @@ document.getElementById("quickName")?.addEventListener("input", (event) => {
 async function submitQuickAdd() {
   const name = document.getElementById("quickName").value.trim();
   if (!name) { tg.showAlert("Введите имя клиента"); return; }
+  if (quickExactMatch && !quickClientId) { tg.showAlert("Клиент с таким именем уже существует. Выберите его из списка или уточните имя."); return; }
   if (quickBusy) return;
   quickBusy = true;
   const btn = document.getElementById("quickAddBtn");
