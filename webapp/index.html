@@ -67,6 +67,20 @@
     .avatar { width: 36px; height: 36px; border-radius: 50%; background: #e8f4fd; color: var(--blue); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }
     .client-name { font-size: 14px; font-weight: 500; }
     .client-sub { font-size: 12px; color: #999; margin-top: 2px; }
+    .client-row { cursor: pointer; }
+    .client-profile-head { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
+    .client-profile-head h2 { margin: 0; font-size: 18px; }
+    .client-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 14px 0; }
+    .client-stats > div { background: var(--bg2); border-radius: 8px; padding: 8px 4px; text-align: center; }
+    .client-stats b, .client-stats small { display: block; }
+    .client-stats small { color: #999; font-size: 10px; }
+    .client-next { font-size: 16px; margin-bottom: 12px; }
+    .client-booking { display: flex; justify-content: space-between; gap: 8px; padding: 10px; margin: 5px 0; border-radius: 8px; background: var(--bg2); font-size: 13px; }
+    .client-booking span:last-child { font-size: 11px; font-weight: 600; }
+    .status-upcoming span:last-child { color: var(--blue); }
+    .status-past span:last-child { color: #999; }
+    .status-done span:last-child { color: #2a9d5b; }
+    .status-canceled span:last-child { color: var(--red); }
     .hidden { display: none !important; }
     .atabs { display: flex; gap: 8px; margin-bottom: 16px; overflow-x: auto; }
     .atab { padding: 7px 14px; font-size: 12px; border-radius: 8px; border: none; cursor: pointer; font-weight: 500; background: var(--bg2); color: #999; white-space: nowrap; }
@@ -127,6 +141,10 @@
       <button class="atab" id="client-filter-manual" onclick="setClientFilter('manual')">Вручную</button>
     </div>
     <div id="clientsList"><div class="loader">Загрузка...</div></div>
+  </div>
+  <div id="admin-client-profile" class="hidden">
+    <button class="btn-sm btn-gray" id="clientProfileBack">← Назад</button>
+    <div id="clientProfileContent"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-settings" class="hidden">
     <div class="sec">Выходные дни</div>
@@ -204,6 +222,11 @@ let bookSlotsSeq = 0;
 let addSlotsSeq = 0;
 let clientFilter = "all";
 let clientsLoadSeq = 0;
+let clientProfileSeq = 0;
+let clientProfileClientId = null;
+let clientProfileOffset = 0;
+let clientProfileLimit = 10;
+let clientsScrollTop = 0;
 let adminData = null;       // последние загруженные данные выбранного дня
 let quickDate = null, quickTime = null, quickBusy = false;
 
@@ -577,6 +600,7 @@ async function loadClients() {
       const initials = (c.name || "?").split(" ").map(w => w[0]).join("").toUpperCase().slice(0,2);
       const row = document.createElement("div");
       row.className = "client-row";
+      row.onclick = () => openClientProfile(c.id);
       const username = c.source === "telegram" && c.username ? `@${esc(c.username)}` : "";
       const label = c.source === "telegram" ? "Telegram" : "Вручную";
       const registered = c.registered_at ? new Date(c.registered_at).toLocaleDateString("ru-RU") : "";
@@ -598,6 +622,87 @@ function setClientFilter(filter) {
     document.getElementById(`client-filter-${name}`).classList.toggle("active", name === filter);
   });
   loadClients();
+}
+
+function formatClientDate(value) {
+  if (!value) return "";
+  const parts = value.slice(0, 10).split("-");
+  return parts.length === 3 ? `${parts[2]}.${parts[1]}.${parts[0]}` : value;
+}
+
+function clientStatus(item) {
+  if (item.status === "canceled") return { text: "Отменена", className: "status-canceled" };
+  if (item.status === "done") return { text: "Завершена", className: "status-done" };
+  const now = new Date();
+  const at = new Date(`${item.date}T${item.time}:00`);
+  return at > now ? { text: "Предстоящая", className: "status-upcoming" } : { text: "Прошедшая", className: "status-past" };
+}
+
+function renderBooking(item) {
+  const status = clientStatus(item);
+  return `<div class="client-booking ${status.className}"><span>${formatClientDate(item.date)} в ${esc(item.time)}</span><span>${status.text}</span></div>`;
+}
+
+async function openClientProfile(clientId) {
+  clientsScrollTop = document.getElementById("clientsList").scrollTop || window.scrollY;
+  clientProfileClientId = clientId;
+  clientProfileOffset = 0;
+  const seq = ++clientProfileSeq;
+  document.getElementById("admin-clients").classList.add("hidden");
+  document.getElementById("admin-client-profile").classList.remove("hidden");
+  document.getElementById("clientProfileContent").innerHTML = '<div class="loader">Загрузка...</div>';
+  if (tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeClientProfile); }
+  try {
+    const res = await apiFetch(`/api/admin/clients/${encodeURIComponent(clientId)}/history?user_id=${userId}&limit=${clientProfileLimit}&offset=0`);
+    if (seq !== clientProfileSeq) return;
+    if (!res.ok) throw new Error("Не удалось загрузить профиль клиента");
+    const data = await res.json();
+    renderClientProfile(data);
+  } catch (error) {
+    if (seq === clientProfileSeq) document.getElementById("clientProfileContent").innerHTML = `<div class="empty">${esc(error.message || "Ошибка загрузки")}</div>`;
+  }
+}
+
+function renderClientProfile(data) {
+  const c = data.client;
+  const initials = (c.name || "?").split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2);
+  const stats = data.statistics;
+  const upcoming = data.upcoming_bookings.length ? data.upcoming_bookings.map(renderBooking).join("") : '<div class="empty">Нет предстоящих записей</div>';
+  const history = data.history.length ? data.history.map(renderBooking).join("") : '<div class="empty">У клиента пока нет записей</div>';
+  const next = data.next_booking ? `<div class="client-next">${formatClientDate(data.next_booking.date)} в ${esc(data.next_booking.time)}</div>` : "";
+  document.getElementById("clientProfileContent").innerHTML = `
+    <div class="client-profile-head"><div class="avatar">${esc(initials)}</div><div><h2>${esc(c.name || "—")}</h2><div class="client-sub">${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"}</div><div class="client-sub">Клиент с ${formatClientDate(c.registered_at)}</div></div></div>
+    <div class="client-stats"><div><b>${stats.total}</b><small>Всего</small></div><div><b>${stats.upcoming}</b><small>Предстоящих</small></div><div><b>${stats.completed}</b><small>Завершённых</small></div><div><b>${stats.canceled}</b><small>Отменённых</small></div></div>
+    <div class="sec">Ближайшая запись</div>${next || '<div class="empty">Нет ближайших записей</div>'}
+    <div class="sec">Предстоящие записи</div>${upcoming}
+    <div class="sec">История записей</div><div id="clientHistoryList">${history}</div>
+    ${data.pagination.has_more ? '<button class="btn btn-gray" id="loadMoreClientHistory">Показать ещё</button>' : ''}`;
+  const more = document.getElementById("loadMoreClientHistory");
+  if (more) more.onclick = () => loadMoreClientHistory(more);
+}
+
+async function loadMoreClientHistory(button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  const seq = clientProfileSeq;
+  const nextOffset = clientProfileOffset + clientProfileLimit;
+  try {
+    const res = await apiFetch(`/api/admin/clients/${encodeURIComponent(clientProfileClientId)}/history?user_id=${userId}&limit=${clientProfileLimit}&offset=${nextOffset}`);
+    if (!res.ok) throw new Error("Не удалось загрузить историю");
+    const data = await res.json();
+    if (seq !== clientProfileSeq) return;
+    clientProfileOffset = nextOffset;
+    document.getElementById("clientHistoryList").insertAdjacentHTML("beforeend", data.history.map(renderBooking).join("") || "");
+    if (!data.pagination.has_more) button.remove(); else button.disabled = false;
+  } catch (error) { button.disabled = false; tg.showAlert(error.message); }
+}
+
+function closeClientProfile() {
+  clientProfileSeq++;
+  document.getElementById("admin-client-profile").classList.add("hidden");
+  document.getElementById("admin-clients").classList.remove("hidden");
+  if (tg.BackButton) { tg.BackButton.hide(); tg.BackButton.offClick(closeClientProfile); }
+  window.scrollTo(0, clientsScrollTop);
 }
 
 async function loadDayoffs() {
