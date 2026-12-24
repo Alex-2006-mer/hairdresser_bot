@@ -261,3 +261,23 @@ class TestScheduleRegression:
                 json={"user_id": ADMIN, "date": "2030-01-01", "is_working": False},
             )
         assert response.status_code == expected
+
+    def test_vacation_conflict_message_contains_count_only(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','First','2030-01-01')")
+            db.execute("INSERT INTO clients VALUES (11,'','Second','2030-01-01')")
+            db.executemany(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(?,?,?,?,?)",
+                [
+                    (10, "2030-01-02", "10:00", "2030-01-01", 30),
+                    (11, "2030-01-02", "11:00", "2030-01-01", 30),
+                ],
+            )
+        response = self.client.post(
+            "/api/admin/vacations",
+            headers=auth(ADMIN),
+            json={"user_id": ADMIN, "start_date": "2030-01-02", "end_date": "2030-01-02"},
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"].endswith("2")
+        assert "sqlite3.Row" not in response.text and "object at" not in response.text

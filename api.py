@@ -1072,7 +1072,7 @@ def add_vacation(req: VacationRequest, request: Request):
         if conflict:
             raise HTTPException(
                 status_code=409,
-                detail=f"Невозможно добавить отпуск. Конфликтующих записей: {conflict}",
+                detail=f"Невозможно добавить отпуск. Конфликтующих записей: {len(conflict)}",
             )
         db.execute(
             "INSERT INTO vacations(start_date,end_date) VALUES(?,?)",
