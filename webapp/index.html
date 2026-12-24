@@ -644,12 +644,17 @@ function clearClientSearch() {
   clearTimeout(clientSearchTimer);
   const input = document.getElementById("clientSearch");
   input.value = "";
+  updateClientSearchClearVisibility(input.value);
   input.focus();
   loadClients();
 }
 
+function updateClientSearchClearVisibility(value) {
+  document.getElementById("clientSearchClear").style.display = value ? "block" : "none";
+}
+
 document.getElementById("clientSearch")?.addEventListener("input", (event) => {
-  document.getElementById("clientSearchClear").style.display = event.target.value ? "block" : "none";
+  updateClientSearchClearVisibility(event.target.value);
   scheduleClientSearch();
 });
 
