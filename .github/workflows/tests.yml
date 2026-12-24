@@ -24,3 +24,5 @@ jobs:
           node --check "$RUNNER_TEMP/mini-app.js"
       - name: Run Mini App functional tests
         run: node tests/test_booking_confirmation.mjs
+      - name: Run client profile functional tests
+        run: node tests/test_client_profile.mjs
