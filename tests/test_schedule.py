@@ -12,7 +12,14 @@ def test_all_supported_durations_and_last_slot():
 
 
 def test_break_uses_half_open_intervals():
-    config = {"start": "09:00", "end": "15:00", "duration": 45, "break_enabled": True, "break_start": "13:00", "break_end": "14:00"}
+    config = {
+        "start": "09:00",
+        "end": "15:00",
+        "duration": 45,
+        "break_enabled": True,
+        "break_start": "13:00",
+        "break_end": "14:00",
+    }
     slots = slots_for(config)
     assert "12:00" in slots
     assert "12:30" not in slots
@@ -20,9 +27,12 @@ def test_break_uses_half_open_intervals():
 
 
 def test_validation_rejects_invalid_config():
-    with pytest.raises(ValueError): validate_config("10:00", "09:00", 30, [0])
-    with pytest.raises(ValueError): validate_config("09:00", "10:00", 30, [])
-    with pytest.raises(ValueError): validate_config("09:00", "10:00", 25, [0])
+    with pytest.raises(ValueError):
+        validate_config("10:00", "09:00", 30, [0])
+    with pytest.raises(ValueError):
+        validate_config("09:00", "10:00", 30, [])
+    with pytest.raises(ValueError):
+        validate_config("09:00", "10:00", 25, [0])
 
 
 def test_interval_overlap_and_adjacent_intervals():

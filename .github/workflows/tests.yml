@@ -32,3 +32,5 @@ jobs:
         run: node tests/test_client_search.mjs
       - name: Run quick autocomplete functional tests
         run: node tests/test_quick_autocomplete.mjs
+      - name: Run work schedule functional tests
+        run: node tests/test_work_schedule.mjs
