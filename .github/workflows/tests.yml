@@ -26,3 +26,5 @@ jobs:
         run: node tests/test_booking_confirmation.mjs
       - name: Run client profile functional tests
         run: node tests/test_client_profile.mjs
+      - name: Run admin navigation functional tests
+        run: node tests/test_admin_navigation.mjs
