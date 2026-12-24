@@ -105,6 +105,40 @@ class BookingTests(TestCase):
             403,
         )
 
+    def test_admin_clients_unicode_search_and_source_filter(self):
+        self.seed_clients()
+        with database.db_connection() as db:
+            db.executemany(
+                "INSERT INTO clients(user_id, username, full_name, registered_at) VALUES (?, ?, ?, ?)",
+                [(11, "alex_mer", "Александр Мераджи", "2030-01-03T10:00:00"),
+                 (12, "ionut", "Ștefan Țăranu", "2030-01-04T10:00:00")],
+            )
+        def search(value, source="all"):
+            return self.client.get(
+                "/api/admin/clients", params={"user_id": 99, "source": source, "search": value}, headers=auth(ADMIN)
+            ).json()["clients"]
+        self.assertEqual([row["id"] for row in search("алек")], [11])
+        self.assertEqual([row["id"] for row in search("@ALEX_MER")], [11])
+        self.assertEqual([row["id"] for row in search("Țăr")], [12])
+        self.assertEqual([row["id"] for row in search("alex", "telegram")], [11])
+        self.assertEqual(search("alex", "manual"), [])
+        self.assertEqual([row["id"] for row in search("  ИВАН  ")], [])
+
+    def test_admin_clients_search_special_chars_length_and_counts(self):
+        self.seed_clients()
+        with database.db_connection() as db:
+            db.execute("UPDATE clients SET username='100%_user' WHERE user_id=10")
+        response = self.client.get(
+            "/api/admin/clients", params={"user_id": 99, "search": "%_"}, headers=auth(ADMIN)
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["clients"]), 1)
+        self.assertEqual(response.json()["counts"], {"all": 2, "telegram": 1, "manual": 1})
+        self.assertEqual(
+            self.client.get("/api/admin/clients", params={"user_id": 99, "search": "x" * 101}, headers=auth(ADMIN)).status_code,
+            422,
+        )
+
     def seed_profile(self, client_id=10):
         self.seed_clients()
         with database.db_connection() as db:
