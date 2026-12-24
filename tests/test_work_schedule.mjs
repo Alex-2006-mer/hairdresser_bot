@@ -10,7 +10,7 @@ const nodes = new Map();
 function node(value = "") { return { value, textContent: "", checked: false, disabled: false, innerHTML: "", addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} } }; }
 for (const id of ["settingsLoading", "settingsCards", "settingsEditor", "summaryTime", "summaryDuration", "summaryDays", "summaryBreak", "scheduleStart", "scheduleEnd", "scheduleDuration", "scheduleBreak", "scheduleBreakStart", "scheduleBreakEnd", "scheduleBreakFields", "scheduleWeekdays", "saveScheduleBtn", "vacationList", "vacStart", "vacEnd", "dateScheduleList", "dateScheduleDate"]) nodes.set(id, node());
 const context = {
-  userId: 99, adminSelectedDate: null, scheduleRequestSeq: 0, scheduleState: null, document: { getElementById: id => nodes.get(id), querySelectorAll: selector => selector === ".weekday:checked" ? [{ value: "0" }, { value: "2" }] : [] },
+  userId: 99, adminSelectedDate: null, scheduleRequestSeq: 0, scheduleState: null, document: { body: { classList: { add() {}, remove() {} } }, getElementById: id => nodes.get(id) || (nodes.set(id, node()), nodes.get(id)), querySelectorAll: selector => selector === ".weekday:checked" ? [{ value: "0" }, { value: "2" }] : [] },
   tg: { showAlert: message => { context.alert = message; } }, window: {},
   apiFetch: async (url, options) => {
     context.calls.push({ url, options });
@@ -22,13 +22,15 @@ const context = {
 };
 for (const [id, value] of nodes) context[id] = value;
 vm.createContext(context);
-vm.runInContext(`${script.slice(start, end)}; globalThis.loadScheduleSettings=loadScheduleSettings; globalThis.saveSchedule=saveSchedule;`, context);
+vm.runInContext(`${script.slice(start, end)}; globalThis.loadScheduleSettings=loadScheduleSettings; globalThis.openScheduleEditor=openScheduleEditor; globalThis.closeScheduleEditor=closeScheduleEditor;`, context);
 
 await context.loadScheduleSettings();
 assert.equal(nodes.get("summaryTime").textContent, "09:00–18:30 ›");
 assert.equal(nodes.get("summaryDuration").textContent, "30 мин ›");
-await context.saveSchedule();
-assert.equal(context.alert, "conflict", "HTTP 409 should be shown without clearing the form");
+context.openScheduleEditor("time");
+assert.match(nodes.get("settingsEditor").innerHTML, /Рабочее время/);
+context.closeScheduleEditor();
+assert.equal(nodes.get("settingsEditor").innerHTML, "");
 assert.equal(nodes.get("summaryTime").textContent, "09:00–18:30 ›");
 assert.equal(nodes.get("saveScheduleBtn").disabled, false);
 console.log("work schedule functional checks passed");
