@@ -70,7 +70,7 @@
     .client-row { cursor: pointer; }
     .client-profile-head { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
     .client-profile-head h2 { margin: 0; font-size: 18px; }
-    .client-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 14px 0; }
+    .client-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 14px 0; }
     .client-stats > div { background: var(--bg2); border-radius: 8px; padding: 8px 4px; text-align: center; }
     .client-stats b, .client-stats small { display: block; }
     .client-stats small { color: #999; font-size: 10px; }
@@ -143,7 +143,7 @@
     <div id="clientsList"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-client-profile" class="hidden">
-    <button class="btn-sm btn-gray" id="clientProfileBack">← Назад</button>
+    <button class="btn-sm btn-gray" id="clientProfileBack" onclick="closeClientProfile()">← Назад</button>
     <div id="clientProfileContent"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-settings" class="hidden">
@@ -317,6 +317,7 @@ function switchPage(name) {
 }
 
 function adminTab(name) {
+  resetClientProfileView();
   ["schedule","clients","settings"].forEach(t => {
     document.getElementById(`admin-${t}`).classList.add("hidden");
     const btn = document.getElementById(`atab-${t}`);
@@ -651,7 +652,7 @@ async function openClientProfile(clientId) {
   document.getElementById("admin-clients").classList.add("hidden");
   document.getElementById("admin-client-profile").classList.remove("hidden");
   document.getElementById("clientProfileContent").innerHTML = '<div class="loader">Загрузка...</div>';
-  if (tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeClientProfile); }
+  if (tg.BackButton) { tg.BackButton.show(); tg.BackButton.offClick(closeClientProfile); tg.BackButton.onClick(closeClientProfile); }
   try {
     const res = await apiFetch(`/api/admin/clients/${encodeURIComponent(clientId)}/history?user_id=${userId}&limit=${clientProfileLimit}&offset=0`);
     if (seq !== clientProfileSeq) return;
@@ -669,11 +670,9 @@ function renderClientProfile(data) {
   const stats = data.statistics;
   const upcoming = data.upcoming_bookings.length ? data.upcoming_bookings.map(renderBooking).join("") : '<div class="empty">Нет предстоящих записей</div>';
   const history = data.history.length ? data.history.map(renderBooking).join("") : '<div class="empty">У клиента пока нет записей</div>';
-  const next = data.next_booking ? `<div class="client-next">${formatClientDate(data.next_booking.date)} в ${esc(data.next_booking.time)}</div>` : "";
   document.getElementById("clientProfileContent").innerHTML = `
     <div class="client-profile-head"><div class="avatar">${esc(initials)}</div><div><h2>${esc(c.name || "—")}</h2><div class="client-sub">${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"}</div><div class="client-sub">Клиент с ${formatClientDate(c.registered_at)}</div></div></div>
     <div class="client-stats"><div><b>${stats.total}</b><small>Всего</small></div><div><b>${stats.upcoming}</b><small>Предстоящих</small></div><div><b>${stats.completed}</b><small>Завершённых</small></div><div><b>${stats.canceled}</b><small>Отменённых</small></div></div>
-    <div class="sec">Ближайшая запись</div>${next || '<div class="empty">Нет ближайших записей</div>'}
     <div class="sec">Предстоящие записи</div>${upcoming}
     <div class="sec">История записей</div><div id="clientHistoryList">${history}</div>
     ${data.pagination.has_more ? '<button class="btn btn-gray" id="loadMoreClientHistory">Показать ещё</button>' : ''}`;
@@ -698,11 +697,17 @@ async function loadMoreClientHistory(button) {
 }
 
 function closeClientProfile() {
+  resetClientProfileView();
+  document.getElementById("admin-clients").classList.remove("hidden");
+  document.getElementById("atab-clients").classList.add("active");
+  window.scrollTo(0, clientsScrollTop);
+}
+
+function resetClientProfileView() {
   clientProfileSeq++;
   document.getElementById("admin-client-profile").classList.add("hidden");
-  document.getElementById("admin-clients").classList.remove("hidden");
+  clientProfileClientId = null;
   if (tg.BackButton) { tg.BackButton.hide(); tg.BackButton.offClick(closeClientProfile); }
-  window.scrollTo(0, clientsScrollTop);
 }
 
 async function loadDayoffs() {
