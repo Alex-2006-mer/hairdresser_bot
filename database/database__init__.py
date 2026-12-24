@@ -48,7 +48,10 @@ def initialize_database():
         db.execute("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.execute(statement)
+        db.execute("INSERT OR IGNORE INTO work_schedule(id) VALUES(1)")
         columns = {row[1] for row in db.execute("PRAGMA table_info(bookings)")}
+        if "duration_minutes" not in columns:
+            db.execute("ALTER TABLE bookings ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 30")
         if "reminder_attempts" not in columns:
             db.execute(
                 "ALTER TABLE bookings ADD COLUMN reminder_attempts INTEGER NOT NULL DEFAULT 0"
@@ -118,6 +121,17 @@ SCHEMA = (
             PRIMARY KEY (minute, user_id)
         )
     """,
+    """CREATE TABLE IF NOT EXISTS work_schedule (
+        id INTEGER PRIMARY KEY CHECK (id=1), start_time TEXT NOT NULL DEFAULT '09:00',
+        end_time TEXT NOT NULL DEFAULT '18:30', duration_minutes INTEGER NOT NULL DEFAULT 30,
+        weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6', break_enabled INTEGER NOT NULL DEFAULT 0,
+        break_start TEXT, break_end TEXT, revision INTEGER NOT NULL DEFAULT 1)""",
+    """CREATE TABLE IF NOT EXISTS date_schedules (
+        date TEXT PRIMARY KEY, is_working INTEGER NOT NULL, start_time TEXT, end_time TEXT,
+        duration_minutes INTEGER, break_enabled INTEGER, break_start TEXT, break_end TEXT)""",
+    """CREATE TABLE IF NOT EXISTS vacations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+        UNIQUE(start_date, end_date))""",
 )
 
 

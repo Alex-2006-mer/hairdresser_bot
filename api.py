@@ -26,6 +26,7 @@ from config.config import (
     TOKEN,
 )
 from database.database__init__ import db_connection, initialize_database, normalize_client_name
+from schedule import slots_for, validate_config, overlaps
 
 logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
@@ -92,6 +93,19 @@ def _build_slot_times() -> list[str]:
 
 
 SLOT_TIMES = _build_slot_times()
+
+def schedule_for(db, day):
+    row = db.execute("SELECT * FROM work_schedule WHERE id=1").fetchone()
+    override = db.execute("SELECT * FROM date_schedules WHERE date=?", (day.isoformat(),)).fetchone()
+    if override:
+        if not override[1]: return None
+        return {"start": override[2], "end": override[3], "duration": override[4], "break_enabled": bool(override[5]), "break_start": override[6], "break_end": override[7]}
+    if day.weekday() not in {int(x) for x in row[4].split(",") if x}: return None
+    return {"start": row[1], "end": row[2], "duration": row[3], "break_enabled": bool(row[5]), "break_start": row[6], "break_end": row[7]}
+
+def slot_times(db, day):
+    config = schedule_for(db, day)
+    return slots_for(config) if config else []
 
 
 def now() -> datetime:
@@ -160,12 +174,12 @@ def earliest_booking_dt(is_admin: bool) -> datetime:
 
 
 def day_is_off(db: sqlite3.Connection, day) -> bool:
-    return (
+    return schedule_for(db, day) is None or (
         db.execute("SELECT 1 FROM weekday_offs WHERE weekday=?", (day.weekday(),)).fetchone()
         is not None
         or db.execute("SELECT 1 FROM day_offs WHERE date=?", (day.isoformat(),)).fetchone()
         is not None
-    )
+    ) or db.execute("SELECT 1 FROM vacations WHERE start_date<=? AND end_date>=?", (day.isoformat(), day.isoformat())).fetchone() is not None
 
 
 def booked_times(db: sqlite3.Connection, date_value: str) -> set[str]:
@@ -187,7 +201,7 @@ def free_slot_times(db: sqlite3.Connection, day, is_admin: bool) -> list[str]:
     earliest = earliest_booking_dt(is_admin)
     return [
         t
-        for t in SLOT_TIMES
+        for t in slot_times(db, day)
         if t not in taken
         and datetime.combine(day, datetime.strptime(t, "%H:%M").time()) >= earliest
     ]
@@ -198,14 +212,22 @@ def validate_booking_datetime(
 ) -> datetime:
     day = parse_date(date_value)
     check_booking_horizon(day, is_admin)
-    if time_value not in SLOT_TIMES:
+    config = schedule_for(db, day)
+    if not config or time_value not in slot_times(db, day):
         raise HTTPException(status_code=422, detail="Некорректное время записи")
     booking_dt = datetime.combine(day, datetime.strptime(time_value, "%H:%M").time())
     if booking_dt < earliest_booking_dt(is_admin):
         raise HTTPException(status_code=422, detail="На это время уже нельзя записаться")
     if day_is_off(db, day):
         raise HTTPException(status_code=422, detail="Салон не работает в этот день")
-    return booking_dt  # дальше в базу пишем ТОЛЬКО нормализованные дату/время из него
+    end = booking_dt + timedelta(minutes=config["duration"])
+    if config.get("break_enabled") and booking_dt.time() < datetime.strptime(config["break_end"], "%H:%M").time() and end.time() > datetime.strptime(config["break_start"], "%H:%M").time():
+        raise HTTPException(status_code=422, detail="Время попадает на обеденный перерыв")
+    for row in db.execute("SELECT booking_time, COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'", (date_value,)):
+        other = datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
+        if other != booking_dt and overlaps(booking_dt, config["duration"], other, row[1]):
+            raise HTTPException(status_code=409, detail="Время уже занято")
+    return booking_dt
 
 
 def ensure_webapp_client(db: sqlite3.Connection, user: dict) -> None:
@@ -244,7 +266,8 @@ def get_slots(date: str, request: Request, admin: bool = False):
     check_booking_horizon(day, admin)
     with db_connection() as db:
         free = set(free_slot_times(db, day, is_admin=admin))
-    return {"date": day.isoformat(), "slots": [{"time": t, "free": t in free} for t in SLOT_TIMES]}
+    times = slot_times(db, day)
+    return {"date": day.isoformat(), "slots": [{"time": t, "free": t in free} for t in times]}
 
 
 class BookRequest(BaseModel):
@@ -277,8 +300,8 @@ def book(req: BookRequest, request: Request):
             raise HTTPException(status_code=409, detail="Достигнут лимит активных записей")
         ensure_webapp_client(db, user)
         db.execute(
-            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
-            (user["id"], booking_date, booking_time, datetime.now().isoformat()),
+            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent, duration_minutes) VALUES(?, ?, ?, 'booked', ?, 0, ?)",
+            (user["id"], booking_date, booking_time, datetime.now().isoformat(), schedule_for(db, booking_dt.date())["duration"]),
         )
     for admin_id in ADMINS:
         send_notification(
@@ -356,7 +379,7 @@ def admin_bookings(user_id: int, request: Request, date: str | None = None):
         "bookings": [{"id": row[0], "time": row[1], "name": row[2]} for row in rows],
         "free": free,
         "day_off": day_off,
-        "total_slots": len(SLOT_TIMES),
+        "total_slots": len(slot_times(db, day)),
     }
 
 
@@ -551,8 +574,8 @@ def admin_add_client(req: AddClientRequest, request: Request):
             (fake_id, "", name, datetime.now().isoformat()),
         )
         db.execute(
-            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
-            (fake_id, booking_date, booking_time, datetime.now().isoformat()),
+            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent, duration_minutes) VALUES(?, ?, ?, 'booked', ?, 0, ?)",
+            (fake_id, booking_date, booking_time, datetime.now().isoformat(), schedule_for(db, booking_dt.date())["duration"]),
         )
     return {"ok": True}
 
@@ -581,8 +604,8 @@ def admin_book_existing_client(
         if booking_time in booked_times(db, booking_date):
             raise HTTPException(status_code=409, detail="Слот уже занят")
         db.execute(
-            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent) VALUES(?, ?, ?, 'booked', ?, 0)",
-            (client_id, booking_date, booking_time, datetime.now().isoformat()),
+            "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent, duration_minutes) VALUES(?, ?, ?, 'booked', ?, 0, ?)",
+            (client_id, booking_date, booking_time, datetime.now().isoformat(), schedule_for(db, booking_dt.date())["duration"]),
         )
     if client_id > 0:
         send_notification(
@@ -631,4 +654,89 @@ def remove_dayoff(req: DayoffRequest, request: Request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
         db.execute("DELETE FROM day_offs WHERE date=?", (parse_date(req.date).isoformat(),))
+    return {"ok": True}
+
+class ScheduleRequest(BaseModel):
+    user_id: int; start: str; end: str; duration: int; weekdays: list[int]
+    break_enabled: bool = False; break_start: str | None = None; break_end: str | None = None; revision: int | None = None
+
+class DateScheduleRequest(BaseModel):
+    user_id: int; date: str; is_working: bool; start: str | None = None; end: str | None = None
+    duration: int | None = None; break_enabled: bool = False; break_start: str | None = None; break_end: str | None = None
+
+class VacationRequest(BaseModel):
+    user_id: int; start_date: str; end_date: str
+
+def schedule_payload(row):
+    return {"start": row[1], "end": row[2], "duration": row[3], "weekdays": [int(x) for x in row[4].split(",") if x], "break_enabled": bool(row[5]), "break_start": row[6], "break_end": row[7], "revision": row[8]}
+
+@app.get("/api/admin/work-schedule")
+def get_work_schedule(user_id: int, request: Request):
+    if user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    with db_connection() as db: return schedule_payload(db.execute("SELECT * FROM work_schedule WHERE id=1").fetchone())
+
+@app.put("/api/admin/work-schedule")
+def save_work_schedule(req: ScheduleRequest, request: Request):
+    if req.user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    try: validate_config(req.start, req.end, req.duration, req.weekdays, req.break_enabled, req.break_start, req.break_end)
+    except ValueError as exc: raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE"); current = db.execute("SELECT revision FROM work_schedule WHERE id=1").fetchone()[0]
+        if req.revision is not None and req.revision != current: raise HTTPException(status_code=409, detail="Настройки уже изменены другим администратором")
+        conflicts = db.execute("SELECT COUNT(*) FROM bookings WHERE status='booked' AND booking_date>=?", (now().date().isoformat(),)).fetchone()[0]
+        if conflicts:
+            for row in db.execute("SELECT booking_date, booking_time FROM bookings WHERE status='booked' AND booking_date>=?", (now().date().isoformat(),)):
+                day = date_cls.fromisoformat(row[0])
+                if day.weekday() not in req.weekdays: raise HTTPException(status_code=409, detail=f"Невозможно сохранить график. На {row[0]} в {row[1]} уже есть запись")
+        db.execute("UPDATE work_schedule SET start_time=?,end_time=?,duration_minutes=?,weekdays=?,break_enabled=?,break_start=?,break_end=?,revision=revision+1 WHERE id=1", (req.start, req.end, req.duration, ",".join(map(str, sorted(req.weekdays))), int(req.break_enabled), req.break_start, req.break_end))
+        return {"ok": True, "revision": current + 1}
+
+@app.get("/api/admin/vacations")
+def get_vacations(user_id: int, request: Request):
+    if user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    with db_connection() as db: return {"vacations": [dict(row) for row in db.execute("SELECT id,start_date,end_date FROM vacations ORDER BY start_date")]}
+
+@app.get("/api/admin/date-schedules")
+def get_date_schedules(user_id: int, request: Request):
+    if user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    with db_connection() as db: return {"schedules": [dict(row) for row in db.execute("SELECT * FROM date_schedules ORDER BY date")]}
+
+@app.post("/api/admin/date-schedules")
+def save_date_schedule(req: DateScheduleRequest, request: Request):
+    if req.user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    day = parse_date(req.date)
+    if req.is_working:
+        try: validate_config(req.start, req.end, req.duration, [day.weekday()], req.break_enabled, req.break_start, req.break_end)
+        except ValueError as exc: raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        active = db.execute("SELECT COUNT(*) FROM bookings WHERE booking_date=? AND status='booked'", (day.isoformat(),)).fetchone()[0]
+        if active: raise HTTPException(status_code=409, detail=f"Невозможно сохранить график. На это время уже есть {active} записи")
+        db.execute("INSERT INTO date_schedules(date,is_working,start_time,end_time,duration_minutes,break_enabled,break_start,break_end) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET is_working=excluded.is_working,start_time=excluded.start_time,end_time=excluded.end_time,duration_minutes=excluded.duration_minutes,break_enabled=excluded.break_enabled,break_start=excluded.break_start,break_end=excluded.break_end", (day.isoformat(), int(req.is_working), req.start, req.end, req.duration, int(req.break_enabled), req.break_start, req.break_end))
+    return {"ok": True}
+
+@app.delete("/api/admin/date-schedules/{date}")
+def delete_date_schedule(date: str, user_id: int, request: Request):
+    if user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    day = parse_date(date)
+    with db_connection() as db: db.execute("DELETE FROM date_schedules WHERE date=?", (day.isoformat(),))
+    return {"ok": True}
+
+@app.post("/api/admin/vacations")
+def add_vacation(req: VacationRequest, request: Request):
+    if req.user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    start, end = parse_date(req.start_date), parse_date(req.end_date)
+    if end < start: raise HTTPException(status_code=422, detail="Окончание отпуска раньше начала")
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM vacations WHERE start_date<=? AND end_date>=?", (end.isoformat(), start.isoformat())).fetchone(): raise HTTPException(status_code=409, detail="Период отпуска пересекается с существующим")
+        conflict = db.execute("SELECT COUNT(*) FROM bookings WHERE status='booked' AND booking_date BETWEEN ? AND ?", (start.isoformat(), end.isoformat())).fetchone()[0]
+        if conflict: raise HTTPException(status_code=409, detail=f"Невозможно добавить отпуск. Конфликтующих записей: {conflict}")
+        db.execute("INSERT INTO vacations(start_date,end_date) VALUES(?,?)", (start.isoformat(), end.isoformat()))
+    return {"ok": True}
+
+@app.delete("/api/admin/vacations/{vacation_id}")
+def delete_vacation(vacation_id: int, user_id: int, request: Request):
+    if user_id != require_admin(request): raise HTTPException(status_code=403, detail="Нет доступа")
+    with db_connection() as db: db.execute("DELETE FROM vacations WHERE id=?", (vacation_id,))
     return {"ok": True}
