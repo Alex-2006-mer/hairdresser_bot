@@ -204,3 +204,28 @@ class TestScheduleRegression:
             )
         response = self.client.get("/api/slots", params={"date": "2030-01-02"}, headers=auth(10))
         assert [slot["time"] for slot in response.json()["slots"]] == ["09:20", "09:50", "10:20"]
+
+    def test_finished_visit_does_not_block_individual_schedule(self):
+        self.seed_booking(day="2030-01-01", duration=30)
+        self.patch_now.stop()
+        self.patch_now = patch.object(self.api, "now", return_value=datetime(2030, 1, 1, 12, 0))
+        self.patch_now.start()
+        assert self.save_date(date="2030-01-01", start="13:00").status_code == 200
+
+    def test_current_visit_blocks_individual_schedule(self):
+        self.seed_booking(day="2030-01-01", duration=60)
+        self.patch_now.stop()
+        self.patch_now = patch.object(self.api, "now", return_value=datetime(2030, 1, 1, 10, 10))
+        self.patch_now.start()
+        assert self.save_date(date="2030-01-01", start="11:00").status_code == 409
+
+    def test_future_visit_blocks_individual_schedule(self):
+        self.seed_booking(day="2030-01-02", duration=30)
+        assert self.save_date(start="11:00").status_code == 409
+
+    def test_visit_ending_exactly_now_does_not_block_schedule(self):
+        self.seed_booking(day="2030-01-01", duration=30)
+        self.patch_now.stop()
+        self.patch_now = patch.object(self.api, "now", return_value=datetime(2030, 1, 1, 10, 30))
+        self.patch_now.start()
+        assert self.save_date(date="2030-01-01", start="13:00").status_code == 200

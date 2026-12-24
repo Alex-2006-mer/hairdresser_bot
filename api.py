@@ -839,6 +839,8 @@ def booking_conflicts_for_config(db, day, config: dict | None) -> list[sqlite3.R
     for row in rows:
         visit_start = datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
         visit_end = visit_start + timedelta(minutes=row[1] or 30)
+        if visit_end <= now():
+            continue
         if (
             visit_start < start_limit
             or visit_end > end_limit
@@ -886,10 +888,6 @@ def save_work_schedule(req: ScheduleRequest, request: Request):
                 status_code=409,
                 detail=f"Невозможно сохранить график. Конфликтующих записей: {len(candidate_conflicts)} ({summary})",
             )
-        _ = db.execute(
-            "SELECT COUNT(*) FROM bookings WHERE status='booked' AND booking_date>=?",
-            (now().date().isoformat(),),
-        ).fetchone()[0]
         if False:
             for row in db.execute(
                 "SELECT booking_date, booking_time FROM bookings WHERE status='booked' AND booking_date>=?",
@@ -1010,6 +1008,13 @@ def delete_date_schedule(date: str, user_id: int, request: Request):
             "SELECT booking_time,COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'",
             (day.isoformat(),),
         ).fetchall()
+        active = [
+            row
+            for row in active
+            if datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
+            + timedelta(minutes=row[1])
+            > now()
+        ]
         if active:
             if day.weekday() not in {int(value) for value in base[3].split(",") if value}:
                 raise HTTPException(
