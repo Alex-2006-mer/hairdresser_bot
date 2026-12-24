@@ -215,6 +215,9 @@
     <button class="btn btn-gray modal-close" onclick="closeModalById('modalQuickAdd')">Отмена</button>
   </div>
 </div>
+<div class="modal-overlay top" id="modalReschedule" onclick="if(event.target===this) closeModalById('modalReschedule')">
+  <div class="modal"><div class="modal-title">Перенос записи</div><div id="rescheduleClient"></div><div class="modal-sub" id="rescheduleCurrent"></div><div class="date-scroll" id="rescheduleDates"></div><div class="slots-grid" id="rescheduleSlots"></div><button class="btn btn-blue" id="rescheduleBtn" disabled onclick="submitReschedule()">Подтвердить перенос</button><button class="btn btn-gray modal-close" onclick="closeModalById('modalReschedule')">Отмена</button></div>
+</div>
 
 <script>
 const tg = window.Telegram.WebApp;
@@ -492,8 +495,48 @@ function isModalOpen(id) { return document.getElementById(id).classList.contains
 function bookingCard(b) {
   const card = document.createElement("div");
   card.className = "card";
-  card.innerHTML = `<div class="card-row"><div><div class="card-title">${esc(b.name)}</div><div class="card-sub">⏰ ${esc(b.time)}</div></div><button class="btn-sm btn-sm-red" onclick="adminDeleteBooking(${Number(b.id)})">Удалить</button></div>`;
+  card.innerHTML = `<div class="card-row"><div><div class="card-title">${esc(b.name)}</div><div class="card-sub">⏰ ${esc(b.time)}</div></div><div><button class="btn-sm btn-blue" onclick="openReschedule(${Number(b.id)}, '${esc(adminSelectedDate)}', '${esc(b.time)}', '${esc(b.name)}')">Перенести</button><button class="btn-sm btn-sm-red" onclick="adminDeleteBooking(${Number(b.id)})">Удалить</button></div></div>`;
   return card;
+}
+
+let rescheduleState = null;
+async function openReschedule(id, date, time, name) {
+  rescheduleState = { id, expectedDate: date, expectedTime: time, date: null, time: null, busy: false };
+  document.getElementById("rescheduleClient").textContent = name;
+  document.getElementById("rescheduleCurrent").textContent = `${date} ${time}`;
+  document.getElementById("rescheduleBtn").disabled = true;
+  openModalById("modalReschedule");
+  buildDateScroll("rescheduleDates", 14, loadRescheduleSlots);
+  await loadRescheduleSlots(date);
+}
+
+async function loadRescheduleSlots(date) {
+  if (!rescheduleState) return;
+  rescheduleState.date = date; rescheduleState.time = null;
+  document.getElementById("rescheduleBtn").disabled = true;
+  const grid = document.getElementById("rescheduleSlots");
+  grid.innerHTML = '<div class="loader">Загрузка...</div>';
+  const res = await apiFetch(`/api/slots?date=${encodeURIComponent(date)}`);
+  const data = await res.json();
+  grid.innerHTML = "";
+  (data.slots || []).filter(slot => slot.free && !(date === rescheduleState.expectedDate && slot.time === rescheduleState.expectedTime)).forEach(slot => {
+    const item = document.createElement("div"); item.className = "slot free"; item.textContent = slot.time;
+    item.onclick = () => { rescheduleState.time = slot.time; document.getElementById("rescheduleBtn").disabled = false; };
+    grid.appendChild(item);
+  });
+  if (!grid.children.length) grid.innerHTML = '<div class="empty">На выбранную дату нет свободного времени</div>';
+}
+
+async function submitReschedule() {
+  if (!rescheduleState || rescheduleState.busy || !rescheduleState.time) return;
+  rescheduleState.busy = true; const button = document.getElementById("rescheduleBtn"); button.disabled = true;
+  try {
+    const res = await apiFetch(`/api/admin/bookings/${rescheduleState.id}/reschedule`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ user_id: userId, date: rescheduleState.date, time: rescheduleState.time, expected_date: rescheduleState.expectedDate, expected_time: rescheduleState.expectedTime }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Не удалось перенести запись");
+    closeModalById("modalReschedule"); await loadAdminBookings(adminSelectedDate); tg.showAlert(`Запись успешно перенесена на ${data.date} в ${data.time}`);
+  } catch (error) { tg.showAlert(error.message); button.disabled = false; }
+  finally { if (rescheduleState) rescheduleState.busy = false; }
 }
 
 async function loadAdminBookings(dateStr) {
