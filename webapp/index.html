@@ -610,6 +610,8 @@ function resetQuickClientSearch() {
 }
 
 function selectQuickClient(client) {
+  clearTimeout(quickSearchTimer);
+  quickSearchSeq++;
   quickClientId = client.id;
   document.getElementById("quickName").value = client.name;
   document.getElementById("quickClientSuggestions").innerHTML = "";
@@ -627,8 +629,10 @@ function clearQuickClient() {
 }
 
 document.getElementById("quickName")?.addEventListener("input", (event) => {
-  if (quickClientId) clearQuickClient();
   quickSearchSeq++;
+  quickExactMatch = false;
+  document.getElementById("quickClientSuggestions").innerHTML = "";
+  if (quickClientId) clearQuickClient();
   clearTimeout(quickSearchTimer);
   quickSearchTimer = setTimeout(() => searchQuickClients(event.target.value), 300);
 });
