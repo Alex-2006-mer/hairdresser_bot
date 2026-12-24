@@ -706,9 +706,13 @@ def add_dayoff(req: DayoffRequest, request: Request):
     day = parse_date(req.date).isoformat()
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        active_count = db.execute(
-            "SELECT COUNT(*) FROM bookings WHERE booking_date=? AND status='booked'", (day,)
-        ).fetchone()[0]
+        active_count = sum(
+            visit_is_unfinished(date_cls.fromisoformat(day), row[0], row[1])
+            for row in db.execute(
+                "SELECT booking_time,COALESCE(duration_minutes,30) FROM bookings WHERE booking_date=? AND status='booked'",
+                (day,),
+            ).fetchall()
+        )
         if active_count:
             raise HTTPException(
                 status_code=409, detail=f"На этот день есть активные записи: {active_count}"
@@ -819,12 +823,18 @@ def schedule_conflicts_for_base(db, request: ScheduleRequest) -> list[sqlite3.Ro
     return conflicts
 
 
+def visit_is_unfinished(day, time_value: str, duration_minutes: int | None) -> bool:
+    visit_start = datetime.combine(day, datetime.strptime(time_value, "%H:%M").time())
+    return visit_start + timedelta(minutes=duration_minutes or 30) > now()
+
+
 def booking_conflicts_for_config(db, day, config: dict | None) -> list[sqlite3.Row]:
     rows = db.execute(
         "SELECT b.booking_time,b.duration_minutes,c.full_name FROM bookings b "
         "JOIN clients c ON c.user_id=b.client_id WHERE b.booking_date=? AND b.status='booked'",
         (day.isoformat(),),
     ).fetchall()
+    rows = [row for row in rows if visit_is_unfinished(day, row[0], row[1])]
     if not config:
         return rows
     start_limit = datetime.combine(day, datetime.strptime(config["start"], "%H:%M").time())
@@ -1051,9 +1061,14 @@ def add_vacation(req: VacationRequest, request: Request):
                 status_code=409, detail="Период отпуска пересекается с существующим"
             )
         conflict = db.execute(
-            "SELECT COUNT(*) FROM bookings WHERE status='booked' AND booking_date BETWEEN ? AND ?",
+            "SELECT booking_date,booking_time,COALESCE(duration_minutes,30) FROM bookings WHERE status='booked' AND booking_date BETWEEN ? AND ?",
             (start.isoformat(), end.isoformat()),
-        ).fetchone()[0]
+        ).fetchall()
+        conflict = [
+            row
+            for row in conflict
+            if visit_is_unfinished(date_cls.fromisoformat(row[0]), row[1], row[2])
+        ]
         if conflict:
             raise HTTPException(
                 status_code=409,

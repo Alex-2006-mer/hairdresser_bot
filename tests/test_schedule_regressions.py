@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 from test_booking import ADMIN, auth
 
@@ -229,3 +230,34 @@ class TestScheduleRegression:
         self.patch_now = patch.object(self.api, "now", return_value=datetime(2030, 1, 1, 10, 30))
         self.patch_now.start()
         assert self.save_date(date="2030-01-01", start="13:00").status_code == 200
+
+    @pytest.mark.parametrize("operation", ["dayoff", "vacation", "date_schedule"])
+    @pytest.mark.parametrize(
+        "clock,expected", [("09:00", 409), ("10:10", 409), ("10:30", 200), ("12:00", 200)]
+    )
+    def test_unfinished_visit_filter_for_all_closing_operations(self, operation, clock, expected):
+        self.seed_booking(day="2030-01-01", duration=30)
+        self.patch_now.stop()
+        self.patch_now = patch.object(
+            self.api, "now", return_value=datetime.fromisoformat(f"2030-01-01T{clock}")
+        )
+        self.patch_now.start()
+        if operation == "dayoff":
+            response = self.client.post(
+                "/api/admin/dayoff/add",
+                headers=auth(ADMIN),
+                json={"user_id": ADMIN, "date": "2030-01-01"},
+            )
+        elif operation == "vacation":
+            response = self.client.post(
+                "/api/admin/vacations",
+                headers=auth(ADMIN),
+                json={"user_id": ADMIN, "start_date": "2030-01-01", "end_date": "2030-01-01"},
+            )
+        else:
+            response = self.client.post(
+                "/api/admin/date-schedules",
+                headers=auth(ADMIN),
+                json={"user_id": ADMIN, "date": "2030-01-01", "is_working": False},
+            )
+        assert response.status_code == expected
