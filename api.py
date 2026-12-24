@@ -393,18 +393,21 @@ def admin_clients(
     user_id: int,
     request: Request,
     source: str = Query("all", pattern="^(all|telegram|manual)$"),
+    search: str = Query("", max_length=100),
 ):
     if user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
+    search = search.strip().lstrip("@").strip()
     with db_connection() as db:
         rows = db.execute(
             """
             SELECT user_id, username, full_name, registered_at
             FROM clients
             WHERE (? = 'all' OR (? = 'telegram' AND user_id > 0) OR (? = 'manual' AND user_id < 0))
+              AND (? = '' OR instr(CASEFOLD(COALESCE(full_name, '') || ' ' || COALESCE(username, '')), CASEFOLD(?)) > 0)
             ORDER BY registered_at DESC
             """,
-            (source, source, source),
+            (source, source, source, search, search),
         ).fetchall()
         count_rows = db.execute(
             """

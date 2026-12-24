@@ -16,7 +16,7 @@ const context = {
   document: { getElementById: (id) => nodes.get(id) },
   tg: { BackButton: { show() {}, hide() {}, onClick(fn) { backHandlers.add(fn); }, offClick(fn) { backHandlers.delete(fn); } } },
   window: { scrollTo() {}, scrollY: 0 },
-  clientProfileSeq: 0, clientProfileClientId: 10, clientsScrollTop: 123,
+  clientProfileSeq: 0, clientProfileClientId: 10, clientsScrollTop: 123, clientsLoadSeq: 0,
   loadClients() {}, loadDayoffs() {}, loadAdminBookings() {}, adminSelectedDate: null,
 };
 vm.createContext(context);

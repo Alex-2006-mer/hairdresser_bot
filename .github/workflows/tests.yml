@@ -28,3 +28,5 @@ jobs:
         run: node tests/test_client_profile.mjs
       - name: Run admin navigation functional tests
         run: node tests/test_admin_navigation.mjs
+      - name: Run client search functional tests
+        run: node tests/test_client_search.mjs

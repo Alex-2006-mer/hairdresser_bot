@@ -24,6 +24,7 @@ def db_connection():
     connection = sqlite3.connect(DB_PATH, timeout=10)
     connection.row_factory = sqlite3.Row
     try:
+        connection.create_function("CASEFOLD", 1, lambda value: (value or "").casefold())
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
         yield connection
