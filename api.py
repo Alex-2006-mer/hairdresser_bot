@@ -434,6 +434,83 @@ def admin_clients(
     }
 
 
+@app.get("/api/admin/clients/{client_id}/history")
+def admin_client_history(
+    client_id: int,
+    request: Request,
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+):
+    require_admin(request)
+    now = datetime.now(SALON_TIMEZONE)
+    today, current_clock = now.date().isoformat(), now.strftime("%H:%M")
+    with db_connection() as db:
+        client = db.execute(
+            "SELECT user_id, username, full_name, registered_at FROM clients WHERE user_id = ?",
+            (client_id,),
+        ).fetchone()
+        if client is None:
+            raise HTTPException(status_code=404, detail="Клиент не найден")
+
+        stats = db.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'booked' AND (booking_date, booking_time) > (?, ?) THEN 1 ELSE 0 END) AS upcoming,
+                   SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed,
+                   SUM(CASE WHEN status = 'canceled' THEN 1 ELSE 0 END) AS canceled,
+                   SUM(CASE WHEN status = 'booked' AND (booking_date, booking_time) <= (?, ?) THEN 1 ELSE 0 END) AS past
+            FROM bookings WHERE client_id = ?
+            """,
+            (today, current_clock, today, current_clock, client_id),
+        ).fetchone()
+        next_booking = db.execute(
+            """
+            SELECT booking_date, booking_time FROM bookings
+            WHERE client_id = ? AND status = 'booked'
+              AND (booking_date, booking_time) > (?, ?)
+            ORDER BY booking_date, booking_time LIMIT 1
+            """,
+            (client_id, today, current_clock),
+        ).fetchone()
+        upcoming_rows = db.execute(
+            """
+            SELECT id, booking_date, booking_time, status FROM bookings
+            WHERE client_id = ? AND status = 'booked'
+              AND (booking_date, booking_time) > (?, ?)
+            ORDER BY booking_date, booking_time
+            """,
+            (client_id, today, current_clock),
+        ).fetchall()
+        history_rows = db.execute(
+            """
+            SELECT id, booking_date, booking_time, status FROM bookings
+            WHERE client_id = ? AND (status != 'booked' OR (booking_date, booking_time) <= (?, ?))
+            ORDER BY booking_date DESC, booking_time DESC LIMIT ? OFFSET ?
+            """,
+            (client_id, today, current_clock, limit + 1, offset),
+        ).fetchall()
+    has_more = len(history_rows) > limit
+    history_rows = history_rows[:limit]
+
+    def booking_item(row):
+        return {"id": row[0], "date": row[1], "time": row[2], "status": row[3]}
+
+    return {
+        "client": {
+            "name": client[2], "username": client[1] or "",
+            "source": "telegram" if client[0] > 0 else "manual", "registered_at": client[3],
+        },
+        "statistics": {
+            "total": stats[0], "upcoming": stats[1] or 0, "completed": stats[2] or 0,
+            "canceled": stats[3] or 0, "past": stats[4] or 0,
+        },
+        "next_booking": {"date": next_booking[0], "time": next_booking[1]} if next_booking else None,
+        "upcoming_bookings": [booking_item(row) for row in upcoming_rows],
+        "history": [booking_item(row) for row in history_rows],
+        "pagination": {"limit": limit, "offset": offset, "has_more": has_more},
+    }
+
+
 class AddClientRequest(BaseModel):
     user_id: int
     name: str
