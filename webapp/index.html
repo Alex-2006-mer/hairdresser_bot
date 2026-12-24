@@ -244,6 +244,7 @@ let clientsScrollTop = 0;
 let adminData = null;       // последние загруженные данные выбранного дня
 let quickDate = null, quickTime = null, quickBusy = false;
 let quickClientId = null;
+let profileBookingClient = null;
 let quickSearchTimer = null;
 let quickSearchSeq = 0;
 
@@ -554,21 +555,38 @@ function renderFreeModal() {
     const el = document.createElement("div");
     el.className = "slot free";
     el.textContent = time;
-    el.onclick = () => openQuickAdd(adminData.date, time);
+    el.onclick = () => openQuickAdd(adminData.date, time, profileBookingClient);
     grid.appendChild(el);
   });
 }
 
-function openQuickAdd(date, time) {
+function openQuickAdd(date, time, existingClient = null) {
   quickDate = date; quickTime = time;
   document.getElementById("quickAddWhen").textContent = `${formatDateRu(date)}, ${time}`;
   const input = document.getElementById("quickName");
   input.value = "";
-  quickClientId = null;
+  quickClientId = existingClient ? existingClient.id : null;
   document.getElementById("quickClientSuggestions").innerHTML = "";
-  document.getElementById("quickSelectedClient").classList.add("hidden");
+  const selected = document.getElementById("quickSelectedClient");
+  selected.classList.toggle("hidden", !existingClient);
+  if (existingClient) {
+    input.value = existingClient.name;
+    input.readOnly = true;
+    selected.innerHTML = `${esc(existingClient.name)} <button type="button" onclick="clearQuickClient()">×</button>`;
+  } else {
+    input.readOnly = false;
+  }
   openModalById("modalQuickAdd");
   setTimeout(() => input.focus(), 50);
+}
+
+function openClientBooking(clientId, clientName) {
+  profileBookingClient = { id: clientId, name: clientName };
+  if (!adminData || !adminData.free.length) {
+    tg.showAlert("Выберите свободное время в расписании");
+    return;
+  }
+  openFreeModal();
 }
 
 async function searchQuickClients(value) {
@@ -597,8 +615,11 @@ function selectQuickClient(client) {
 
 function clearQuickClient() {
   quickClientId = null;
+  profileBookingClient = null;
   document.getElementById("quickSelectedClient").classList.add("hidden");
-  document.getElementById("quickName").focus();
+  const input = document.getElementById("quickName");
+  input.readOnly = false;
+  input.focus();
 }
 
 document.getElementById("quickName")?.addEventListener("input", (event) => {
@@ -621,6 +642,9 @@ async function submitQuickAdd() {
     const data = await res.json();
     closeModalById("modalQuickAdd");
     await loadAdminBookings(adminSelectedDate);   // список свободных обновится и в открытом окне
+    const bookedProfileClient = profileBookingClient;
+    profileBookingClient = null;
+    if (data.ok && bookedProfileClient) await openClientProfile(bookedProfileClient.id);
     if (data.ok) tg.showAlert("✅ Клиент записан!");
     else tg.showAlert("❌ " + (data.error || (typeof data.detail === "string" ? data.detail : "Ошибка")));
   } catch(e) {
@@ -757,6 +781,7 @@ function renderClientProfile(data) {
   document.getElementById("clientProfileContent").innerHTML = `
     <div class="client-profile-head"><div class="avatar">${esc(initials)}</div><div><h2>${esc(c.name || "—")}</h2><div class="client-sub">${c.username ? "@" + esc(c.username) + " · " : ""}${c.source === "telegram" ? "Telegram" : "Вручную"}</div><div class="client-sub">Клиент с ${formatClientDate(c.registered_at)}</div></div></div>
     <div class="client-stats"><div><b>${stats.total}</b><small>Всего</small></div><div><b>${stats.upcoming}</b><small>Предстоящих</small></div><div><b>${stats.completed}</b><small>Завершённых</small></div><div><b>${stats.canceled}</b><small>Отменённых</small></div></div>
+    <button class="btn btn-blue" onclick="openClientBooking(clientProfileClientId, ${JSON.stringify(c.name || "")})">＋ Записать клиента</button>
     <div class="sec">Предстоящие записи</div>${upcoming}
     <div class="sec">История записей</div><div id="clientHistoryList">${history}</div>
     ${data.pagination.has_more ? '<button class="btn btn-gray" id="loadMoreClientHistory">Показать ещё</button>' : ''}`;
