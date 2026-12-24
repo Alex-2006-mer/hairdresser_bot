@@ -159,6 +159,15 @@
     <div id="clientProfileContent"><div class="loader">Загрузка...</div></div>
   </div>
   <div id="admin-settings" class="hidden">
+    <div class="sec">🕐 Рабочий график</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label>Начало<input class="input" id="scheduleStart" type="time"></label><label>Окончание<input class="input" id="scheduleEnd" type="time"></label></div>
+    <label>Длительность<select class="input" id="scheduleDuration"><option>15</option><option>20</option><option>30</option><option>45</option><option>60</option><option>90</option><option>120</option></select></label>
+    <div id="scheduleWeekdays" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+    <label><input type="checkbox" id="scheduleBreak"> Обеденный перерыв</label>
+    <div id="scheduleBreakFields" class="hidden" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input class="input" id="scheduleBreakStart" type="time"><input class="input" id="scheduleBreakEnd" type="time"></div>
+    <button class="btn" id="saveScheduleBtn" onclick="saveSchedule()">Сохранить изменения</button>
+    <div class="sec">📅 Индивидуальный график</div><input class="input" id="dateScheduleDate" type="date"><button class="btn-sm" onclick="saveDateSchedule()">Сделать рабочим</button><button class="btn-sm btn-sm-red" onclick="makeDateOff()">Сделать выходным</button><div id="dateScheduleList"></div>
+    <div class="sec">🏖 Отпуск</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input class="input" id="vacStart" type="date"><input class="input" id="vacEnd" type="date"></div><button class="btn" onclick="addVacation()">Добавить отпуск</button><div id="vacationList"></div>
     <div class="sec">Выходные дни</div>
     <div id="dayoffList"></div>
     <div style="display:flex;gap:8px;margin-top:12px;">
@@ -346,7 +355,7 @@ function adminTab(name) {
   document.getElementById(`admin-${name}`).classList.remove("hidden");
   document.getElementById(`atab-${name}`).classList.add("active");
   if (name === "clients") loadClients();
-  if (name === "settings") loadDayoffs();
+  if (name === "settings") { loadDayoffs(); loadScheduleSettings(); }
   if (name === "schedule" && adminSelectedDate) loadAdminBookings(adminSelectedDate);
 }
 
@@ -846,6 +855,22 @@ async function loadDayoffs() {
     });
   } catch(e) { document.getElementById("dayoffList").textContent = e.message; }
 }
+
+async function loadScheduleSettings() {
+  const data = await (await apiFetch(`/api/admin/work-schedule?user_id=${userId}`)).json();
+  scheduleStart.value=data.start; scheduleEnd.value=data.end; scheduleDuration.value=data.duration; scheduleBreak.checked=data.break_enabled; scheduleBreakStart.value=data.break_start||""; scheduleBreakEnd.value=data.break_end||""; scheduleBreakFields.classList.toggle("hidden", !data.break_enabled); window.scheduleRevision=data.revision;
+  scheduleWeekdays.innerHTML=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map((d,i)=>`<label><input type="checkbox" class="weekday" value="${i}" ${data.weekdays.includes(i)?"checked":""}>${d}</label>`).join("");
+  await loadVacations(); await loadDateSchedules();
+}
+scheduleBreak?.addEventListener("change",()=>scheduleBreakFields.classList.toggle("hidden",!scheduleBreak.checked));
+async function saveSchedule(){ const btn=saveScheduleBtn; if(btn.disabled)return; btn.disabled=true; try { const res=await apiFetch("/api/admin/work-schedule",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({user_id:userId,start:scheduleStart.value,end:scheduleEnd.value,duration:Number(scheduleDuration.value),weekdays:[...document.querySelectorAll(".weekday:checked")].map(x=>Number(x.value)),break_enabled:scheduleBreak.checked,break_start:scheduleBreakStart.value||null,break_end:scheduleBreakEnd.value||null,revision:window.scheduleRevision})}); const data=await res.json(); if(!res.ok)throw Error(data.detail||"Ошибка сохранения"); window.scheduleRevision=data.revision; tg.showAlert("✅ График сохранён"); if(adminSelectedDate)loadAdminBookings(adminSelectedDate); } catch(e){tg.showAlert(e.message)} finally{btn.disabled=false} }
+async function loadVacations(){const data=await(await apiFetch(`/api/admin/vacations?user_id=${userId}`)).json(); vacationList.innerHTML=data.vacations.map(v=>`<div class="dayoff-chip">${v.start_date} — ${v.end_date}<button class="x" onclick="deleteVacation(${v.id})">✕</button></div>`).join("")||'<div class="empty">Отпусков нет</div>'}
+async function addVacation(){const res=await apiFetch("/api/admin/vacations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user_id:userId,start_date:vacStart.value,end_date:vacEnd.value})});const d=await res.json();if(!res.ok)return tg.showAlert(d.detail||"Ошибка");await loadVacations()}
+async function deleteVacation(id){await apiFetch(`/api/admin/vacations/${id}?user_id=${userId}`,{method:"DELETE"});await loadVacations()}
+async function loadDateSchedules(){const d=await(await apiFetch(`/api/admin/date-schedules?user_id=${userId}`)).json();dateScheduleList.innerHTML=d.schedules.map(x=>`<div class="dayoff-chip">${x.date} <button class="x" onclick="deleteDateSchedule('${x.date}')">✕</button></div>`).join("")}
+async function saveDateSchedule(){const date=dateScheduleDate.value;const res=await apiFetch("/api/admin/date-schedules",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user_id:userId,date,is_working:true,start:scheduleStart.value,end:scheduleEnd.value,duration:Number(scheduleDuration.value),break_enabled:scheduleBreak.checked,break_start:scheduleBreakStart.value,break_end:scheduleBreakEnd.value})});const d=await res.json();if(!res.ok)return tg.showAlert(d.detail||"Ошибка");await loadDateSchedules()}
+async function makeDateOff(){const date=dateScheduleDate.value;const res=await apiFetch("/api/admin/date-schedules",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user_id:userId,date,is_working:false})});const d=await res.json();if(!res.ok)return tg.showAlert(d.detail||"Ошибка");await loadDateSchedules()}
+async function deleteDateSchedule(date){await apiFetch(`/api/admin/date-schedules/${date}?user_id=${userId}`,{method:"DELETE"});await loadDateSchedules()}
 
 async function addDayoff() {
   const val = document.getElementById("dayoffInput").value.trim();
