@@ -563,6 +563,55 @@ class ExistingClientBookingRequest(BaseModel):
     time: str
 
 
+class RescheduleBookingRequest(BaseModel):
+    user_id: int
+    date: str
+    time: str
+    expected_date: str
+    expected_time: str
+
+
+@app.patch("/api/admin/bookings/{booking_id}/reschedule")
+def reschedule_booking(booking_id: int, req: RescheduleBookingRequest, request: Request):
+    if require_admin(request) != req.user_id:
+        raise HTTPException(status_code=403, detail="Нет доступа")
+    old = None
+    with db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT client_id, booking_date, booking_time, status, created_at FROM bookings WHERE id=?",
+            (booking_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+        if row[3] != "booked":
+            raise HTTPException(status_code=422, detail="Переносить можно только активную запись")
+        if (row[1], row[2]) != (req.expected_date, req.expected_time):
+            raise HTTPException(status_code=409, detail="Запись уже была изменена")
+        booking_dt = validate_booking_datetime(db, req.date, req.time, is_admin=True)
+        new_date, new_time = booking_dt.date().isoformat(), booking_dt.strftime("%H:%M")
+        if (new_date, new_time) == (row[1], row[2]):
+            raise HTTPException(status_code=422, detail="Выберите другое время")
+        if booking_dt <= now():
+            raise HTTPException(status_code=422, detail="Нельзя перенести запись в прошлое")
+        if new_time in booked_times(db, new_date):
+            raise HTTPException(status_code=409, detail="Новое время уже занято")
+        old = (row[0], row[1], row[2])
+        db.execute(
+            "UPDATE bookings SET booking_date=?, booking_time=?, reminder_sent=0, reminder_attempts=0 WHERE id=? AND status='booked' AND booking_date=? AND booking_time=?",
+            (new_date, new_time, booking_id, req.expected_date, req.expected_time),
+        )
+        if db.total_changes < 1:
+            raise HTTPException(status_code=409, detail="Запись уже была изменена")
+    if old[0] > 0:
+        send_notification(
+            old[0],
+            f"🔄 Ваша запись перенесена администратором.\n\nБыло:\n📅 {old[1]}\n🕐 {old[2]}\n\nСтало:\n📅 {new_date}\n🕐 {new_time}\n\nДо встречи!",
+            "admin_reschedule",
+        )
+    return {"ok": True, "date": new_date, "time": new_time}
+
+
 @app.post("/api/admin/clients/{client_id}/bookings")
 def admin_book_existing_client(
     client_id: int, req: ExistingClientBookingRequest, request: Request
