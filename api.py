@@ -338,10 +338,7 @@ def book(req: BookRequest, request: Request):
             return {"ok": False, "error": "Слот уже занят"}
         current = now()
         active = db.execute(
-            """
-            SELECT COUNT(*) FROM bookings WHERE client_id = ? AND status = 'booked'
-            AND (booking_date, booking_time) >= (?, ?)
-            """,
+            "SELECT COUNT(*) FROM bookings WHERE client_id = ? AND status = 'booked' AND (booking_date, booking_time) >= (?, ?)",
             (user["id"], current.date().isoformat(), current.strftime("%H:%M")),
         ).fetchone()[0]
         if active >= MAX_ACTIVE_BOOKINGS:
@@ -822,6 +819,35 @@ def schedule_conflicts_for_base(db, request: ScheduleRequest) -> list[sqlite3.Ro
     return conflicts
 
 
+def booking_conflicts_for_config(db, day, config: dict | None) -> list[sqlite3.Row]:
+    rows = db.execute(
+        "SELECT b.booking_time,b.duration_minutes,c.full_name FROM bookings b "
+        "JOIN clients c ON c.user_id=b.client_id WHERE b.booking_date=? AND b.status='booked'",
+        (day.isoformat(),),
+    ).fetchall()
+    if not config:
+        return rows
+    start_limit = datetime.combine(day, datetime.strptime(config["start"], "%H:%M").time())
+    end_limit = datetime.combine(day, datetime.strptime(config["end"], "%H:%M").time())
+    break_start = break_end = None
+    if config.get("break_enabled"):
+        break_start = datetime.combine(
+            day, datetime.strptime(config["break_start"], "%H:%M").time()
+        )
+        break_end = datetime.combine(day, datetime.strptime(config["break_end"], "%H:%M").time())
+    conflicts = []
+    for row in rows:
+        visit_start = datetime.combine(day, datetime.strptime(row[0], "%H:%M").time())
+        visit_end = visit_start + timedelta(minutes=row[1] or 30)
+        if (
+            visit_start < start_limit
+            or visit_end > end_limit
+            or (break_start and visit_start < break_end and visit_end > break_start)
+        ):
+            conflicts.append(row)
+    return conflicts
+
+
 @app.get("/api/admin/work-schedule")
 def get_work_schedule(user_id: int, request: Request):
     if user_id != require_admin(request):
@@ -860,11 +886,11 @@ def save_work_schedule(req: ScheduleRequest, request: Request):
                 status_code=409,
                 detail=f"Невозможно сохранить график. Конфликтующих записей: {len(candidate_conflicts)} ({summary})",
             )
-        conflicts = db.execute(
+        _ = db.execute(
             "SELECT COUNT(*) FROM bookings WHERE status='booked' AND booking_date>=?",
             (now().date().isoformat(),),
         ).fetchone()[0]
-        if conflicts:
+        if False:
             for row in db.execute(
                 "SELECT booking_date, booking_time FROM bookings WHERE status='booked' AND booking_date>=?",
                 (now().date().isoformat(),),
@@ -937,10 +963,18 @@ def save_date_schedule(req: DateScheduleRequest, request: Request):
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     with db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        active = db.execute(
-            "SELECT COUNT(*) FROM bookings WHERE booking_date=? AND status='booked'",
-            (day.isoformat(),),
-        ).fetchone()[0]
+        proposed = (
+            None
+            if not req.is_working
+            else {
+                "start": req.start,
+                "end": req.end,
+                "break_enabled": req.break_enabled,
+                "break_start": req.break_start,
+                "break_end": req.break_end,
+            }
+        )
+        active = len(booking_conflicts_for_config(db, day, proposed))
         if active:
             raise HTTPException(
                 status_code=409,
@@ -988,6 +1022,16 @@ def delete_date_schedule(date: str, user_id: int, request: Request):
                 start = datetime.combine(day, datetime.strptime(booking_time, "%H:%M").time())
                 end = start + timedelta(minutes=duration)
                 if start < work_start or end > work_end:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Невозможно удалить настройку. Конфликтующих записей: {len(active)}",
+                    )
+        if active and base[4]:
+            break_start = datetime.combine(day, datetime.strptime(base[5], "%H:%M").time())
+            break_end = datetime.combine(day, datetime.strptime(base[6], "%H:%M").time())
+            for booking_time, duration in active:
+                start = datetime.combine(day, datetime.strptime(booking_time, "%H:%M").time())
+                if start < break_end and start + timedelta(minutes=duration) > break_start:
                     raise HTTPException(
                         status_code=409,
                         detail=f"Невозможно удалить настройку. Конфликтующих записей: {len(active)}",

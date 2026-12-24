@@ -116,3 +116,91 @@ class TestScheduleRegression:
                 ).fetchone()[0]
                 == 1
             )
+
+    def seed_booking(self, booking_time="10:00", duration=30, day="2030-01-02"):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(?,?,?,?,?)",
+                (10, day, booking_time, "2030-01-01", duration),
+            )
+
+    def save_date(self, **values):
+        payload = {
+            "user_id": ADMIN,
+            "date": "2030-01-02",
+            "is_working": True,
+            "start": "08:00",
+            "end": "19:00",
+            "duration": 30,
+            "break_enabled": False,
+            "break_start": None,
+            "break_end": None,
+        }
+        payload.update(values)
+        return self.client.post("/api/admin/date-schedules", headers=auth(ADMIN), json=payload)
+
+    def test_date_schedule_checks_real_interval_conflicts(self):
+        self.seed_booking()
+        assert self.save_date().status_code == 200
+        assert self.save_date(start="11:00").status_code == 409
+        assert (
+            self.save_date(break_enabled=True, break_start="10:00", break_end="11:00").status_code
+            == 409
+        )
+        assert (
+            self.save_date(break_enabled=True, break_start="10:30", break_end="11:00").status_code
+            == 200
+        )
+
+    def test_delete_date_schedule_checks_base_break(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute(
+                "UPDATE work_schedule SET break_enabled=1, break_start='13:00', break_end='14:00'"
+            )
+            db.execute(
+                "INSERT INTO date_schedules(date,is_working,start_time,end_time,duration_minutes,break_enabled) VALUES('2030-01-02',1,'09:00','18:00',30,0)"
+            )
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(10,'2030-01-02','13:00','2030-01-01',30)"
+            )
+        assert (
+            self.client.delete(
+                "/api/admin/date-schedules/2030-01-02",
+                params={"user_id": ADMIN},
+                headers=auth(ADMIN),
+            ).status_code
+            == 409
+        )
+
+    def test_individual_working_day_is_preserved_when_weekday_removed(self):
+        with self.database.db_connection() as db:
+            db.execute("INSERT INTO clients VALUES (10,'','Client','2030-01-01')")
+            db.execute(
+                "INSERT INTO date_schedules(date,is_working,start_time,end_time,duration_minutes) VALUES('2030-01-02',1,'09:00','18:00',30)"
+            )
+            db.execute(
+                "INSERT INTO bookings(client_id,booking_date,booking_time,created_at,duration_minutes) VALUES(10,'2030-01-02','10:00','2030-01-01',30)"
+            )
+        response = self.client.put(
+            "/api/admin/work-schedule",
+            headers=auth(ADMIN),
+            json={
+                "user_id": ADMIN,
+                "start": "09:00",
+                "end": "18:30",
+                "duration": 30,
+                "weekdays": [0, 1, 3, 4, 5, 6],
+                "revision": 1,
+            },
+        )
+        assert response.status_code == 200
+
+    def test_slots_restart_from_break_end(self):
+        with self.database.db_connection() as db:
+            db.execute(
+                "UPDATE work_schedule SET start_time='09:00',end_time='11:00',duration_minutes=30,break_enabled=1,break_start='09:10',break_end='09:20'"
+            )
+        response = self.client.get("/api/slots", params={"date": "2030-01-02"}, headers=auth(10))
+        assert [slot["time"] for slot in response.json()["slots"]] == ["09:20", "09:50", "10:20"]

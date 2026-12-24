@@ -51,23 +51,18 @@ def slots_for(config: dict) -> list[str]:
     start = hhmm(config["start"])
     end = hhmm(config["end"])
     duration = config["duration"]
-    cursor = start
     result = []
-    while datetime.combine(date.min, cursor) + timedelta(minutes=duration) <= datetime.combine(
-        date.min, end
-    ):
-        nxt = (datetime.combine(date.min, cursor) + timedelta(minutes=duration)).time()
-        if not config.get("break_enabled") or not (
-            cursor < hhmm(config["break_end"]) and nxt > hhmm(config["break_start"])
+    intervals = [(start, end)]
+    if config.get("break_enabled"):
+        break_start, break_end = hhmm(config["break_start"]), hhmm(config["break_end"])
+        intervals = [(start, break_start), (break_end, end)]
+    for interval_start, interval_end in intervals:
+        cursor = interval_start
+        while datetime.combine(date.min, cursor) + timedelta(minutes=duration) <= datetime.combine(
+            date.min, interval_end
         ):
             result.append(cursor.strftime("%H:%M"))
-        cursor = nxt
-        if (
-            config.get("break_enabled")
-            and cursor < hhmm(config["break_end"])
-            and cursor >= hhmm(config["break_start"])
-        ):
-            cursor = hhmm(config["break_end"])
+            cursor = (datetime.combine(date.min, cursor) + timedelta(minutes=duration)).time()
     return result
 
 
