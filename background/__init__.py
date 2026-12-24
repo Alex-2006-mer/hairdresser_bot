@@ -68,9 +68,10 @@ def process_bookings(current_time: datetime) -> None:
                     """
                     UPDATE bookings SET reminder_attempts = reminder_attempts + 1
                     WHERE id = ? AND status = 'booked' AND reminder_sent = 0
+                      AND booking_date = ? AND booking_time = ?
                       AND reminder_attempts < 3
                     """,
-                    (booking["id"],),
+                    (booking["id"], booking["booking_date"], booking["booking_time"]),
                 )
             continue
 
@@ -79,9 +80,10 @@ def process_bookings(current_time: datetime) -> None:
                 """
                 UPDATE bookings SET reminder_sent = 1
                 WHERE id = ? AND status = 'booked' AND reminder_sent = 0
+                  AND booking_date = ? AND booking_time = ?
                   AND reminder_attempts < 3
                 """,
-                (booking["id"],),
+                (booking["id"], booking["booking_date"], booking["booking_time"]),
             )
 
     with db_connection() as db:
