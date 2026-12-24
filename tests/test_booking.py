@@ -159,6 +159,30 @@ class BookingTests(TestCase):
         with database.db_connection() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM clients").fetchone()[0], 2)
 
+    def test_reschedule_updates_same_booking_and_resets_reminder(self):
+        self.seed_clients()
+        with database.db_connection() as db:
+            db.execute("INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at, reminder_sent, reminder_attempts) VALUES (10, '2099-01-02', '14:00', 'booked', '2030-01-01T10:00:00', 1, 2)")
+            booking_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        with patch("api.send_notification") as notify:
+            response = self.client.patch(f"/api/admin/bookings/{booking_id}/reschedule", headers=auth(ADMIN), json={"user_id": ADMIN, "date": "2099-01-03", "time": "11:00", "expected_date": "2099-01-02", "expected_time": "14:00"})
+        self.assertEqual(response.status_code, 200)
+        notify.assert_called_once()
+        with database.db_connection() as db:
+            row = db.execute("SELECT id, client_id, booking_date, booking_time, created_at, reminder_sent, reminder_attempts FROM bookings").fetchone()
+        self.assertEqual(tuple(row), (booking_id, 10, "2099-01-03", "11:00", "2030-01-01T10:00:00", 0, 0))
+
+    def test_reschedule_rejects_stale_expected_time_and_busy_slot(self):
+        self.seed_clients()
+        with database.db_connection() as db:
+            db.execute("INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at) VALUES (10, '2099-01-02', '14:00', 'booked', '2030-01-01T10:00:00')")
+            first = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            db.execute("INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at) VALUES (10, '2099-01-03', '11:00', 'booked', '2030-01-01T10:00:00')")
+        stale = self.client.patch(f"/api/admin/bookings/{first}/reschedule", headers=auth(ADMIN), json={"user_id": ADMIN, "date": "2099-01-04", "time": "11:00", "expected_date": "2099-01-01", "expected_time": "14:00"})
+        self.assertEqual(stale.status_code, 409)
+        busy = self.client.patch(f"/api/admin/bookings/{first}/reschedule", headers=auth(ADMIN), json={"user_id": ADMIN, "date": "2099-01-03", "time": "11:00", "expected_date": "2099-01-02", "expected_time": "14:00"})
+        self.assertEqual(busy.status_code, 409)
+
     def seed_profile(self, client_id=10):
         self.seed_clients()
         with database.db_connection() as db:
