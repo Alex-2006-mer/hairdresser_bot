@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from time import sleep
 from urllib.parse import parse_qsl
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -389,18 +389,48 @@ def admin_delete_booking(req: DeleteBookingRequest, request: Request):
 
 
 @app.get("/api/admin/clients")
-def admin_clients(user_id: int, request: Request):
+def admin_clients(
+    user_id: int,
+    request: Request,
+    source: str = Query("all", pattern="^(all|telegram|manual)$"),
+):
     if user_id != require_admin(request):
         raise HTTPException(status_code=403, detail="Нет доступа")
     with db_connection() as db:
         rows = db.execute(
-            "SELECT user_id, username, full_name, registered_at FROM clients ORDER BY registered_at DESC"
+            """
+            SELECT user_id, username, full_name, registered_at
+            FROM clients
+            WHERE (? = 'all' OR (? = 'telegram' AND user_id > 0) OR (? = 'manual' AND user_id < 0))
+            ORDER BY registered_at DESC
+            """,
+            (source, source, source),
         ).fetchall()
+        count_rows = db.execute(
+            """
+            SELECT
+                COUNT(*) AS all_count,
+                SUM(CASE WHEN user_id > 0 THEN 1 ELSE 0 END) AS telegram_count,
+                SUM(CASE WHEN user_id < 0 THEN 1 ELSE 0 END) AS manual_count
+            FROM clients
+            """
+        ).fetchone()
     return {
         "clients": [
-            {"id": row[0], "username": row[1], "name": row[2], "registered_at": row[3]}
+            {
+                "id": row[0],
+                "username": row[1] or "",
+                "name": row[2],
+                "registered_at": row[3],
+                "source": "telegram" if row[0] > 0 else "manual",
+            }
             for row in rows
-        ]
+        ],
+        "counts": {
+            "all": count_rows[0],
+            "telegram": count_rows[1] or 0,
+            "manual": count_rows[2] or 0,
+        },
     }
 
 
