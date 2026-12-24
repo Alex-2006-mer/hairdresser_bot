@@ -105,6 +105,45 @@ class BookingTests(TestCase):
             403,
         )
 
+    def seed_profile(self, client_id=10):
+        self.seed_clients()
+        with database.db_connection() as db:
+            db.executemany(
+                "INSERT INTO bookings(client_id, booking_date, booking_time, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                [(client_id, "2099-01-02", "14:00", "booked", "2030-01-01T10:00:00"),
+                 (client_id, "2020-01-02", "14:00", "booked", "2020-01-01T10:00:00"),
+                 (client_id, "2020-01-03", "14:00", "done", "2020-01-01T10:00:00"),
+                 (client_id, "2020-01-04", "14:00", "canceled", "2020-01-01T10:00:00")],
+            )
+
+    def test_client_profile_history_statistics_and_pagination(self):
+        self.seed_profile()
+        response = self.client.get(
+            "/api/admin/clients/10/history?user_id=99&limit=1&offset=0", headers=auth(ADMIN)
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["client"]["source"], "telegram")
+        self.assertEqual(data["statistics"], {"total": 4, "upcoming": 1, "completed": 1, "canceled": 1, "past": 1})
+        self.assertEqual(data["next_booking"], {"date": "2099-01-02", "time": "14:00"})
+        self.assertEqual(len(data["upcoming_bookings"]), 1)
+        self.assertEqual(len(data["history"]), 1)
+        self.assertTrue(data["pagination"]["has_more"])
+
+    def test_manual_client_profile_and_empty_history(self):
+        self.seed_clients()
+        response = self.client.get("/api/admin/clients/-1/history?user_id=99", headers=auth(ADMIN))
+        self.assertEqual(response.json()["client"]["source"], "manual")
+        self.assertEqual(response.json()["client"]["username"], "")
+        self.assertEqual(response.json()["statistics"]["total"], 0)
+        self.assertIsNone(response.json()["next_booking"])
+
+    def test_client_profile_access_and_not_found(self):
+        self.seed_clients()
+        self.assertEqual(self.client.get("/api/admin/clients/999/history?user_id=99", headers=auth(ADMIN)).status_code, 404)
+        self.assertEqual(self.client.get("/api/admin/clients/10/history?user_id=10", headers=auth(10)).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/clients/10/history?user_id=99&limit=0", headers=auth(ADMIN)).status_code, 422)
+
     def test_authorization(self):
         path = "/api/admin/clients?user_id=99"
         self.assertEqual(self.client.get(path).status_code, 401)
